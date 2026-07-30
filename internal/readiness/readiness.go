@@ -149,7 +149,10 @@ func Wait(ctx context.Context, collect Collector, options Options) (Snapshot, er
 		select {
 		case <-ctx.Done():
 			if !timer.Stop() {
-				<-timer.C
+				select {
+				case <-timer.C:
+				default:
+				}
 			}
 			return last, &WaitError{Cause: ctx.Err(), Last: last}
 		case <-timer.C:

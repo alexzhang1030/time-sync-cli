@@ -10,6 +10,8 @@
 |------|------|
 | `timesync doctor` | 检测 OS、systemd、依赖二进制、网卡、PTP 硬件时间戳 |
 | `timesync status` | 角色感知健康仪表板、纯文本或 JSON 输出 |
+| `timesync wait-ready` | 等待整体同步健康状态稳定 |
+| `timesync api` | 提供只读状态、就绪查询与 SSE 状态转换事件 |
 | `timesync apply auto\|master\|client` | 应用 NTP/PTP 角色配置，支持 `--dry-run` 和备份 |
 | `timesync repair-clock` | 系统时间回到 epoch 后，用 RTC 恢复系统时钟和 PHC |
 | `timesync publish-gm-time-properties` | 在 PTP master 上对齐 PHC 并发布有效 GM UTC 偏移 |
@@ -93,6 +95,76 @@ timesync status --output json    # 结构化输出
 
 报告包含：已配置角色、时钟来源链路、NTP/PTP 健康度、systemd unit 状态、PHC/RTC 残差。
 
+## 就绪信号、钩子与 HTTP API
+
+整体就绪状态复用 `timesync status` 的角色感知健康模型。默认五秒稳定窗口用于吸收收敛过程中的短暂波动。
+
+### 脚本与 systemd 等待
+
+```bash
+sudo timesync wait-ready --timeout 2m --stable-for 5s
+sudo timesync wait-ready --timeout 2m --stable-for 5s --output json
+```
+
+退出码 `0` 表示同步就绪。超时或取消返回非零退出码，并携带最后一次整体健康状态。
+
+通过 `ExecStartPost` 配置本机完成钩子：
+
+```ini
+[Unit]
+Description=Start robot workload after time synchronization is ready
+After=network-online.target chrony.service ptp4l.service phc2sys.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/timesync wait-ready --timeout 2m --stable-for 5s
+ExecStartPost=/usr/local/bin/on-timesync-ready
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+```
+
+### 调用 HTTP 接口
+
+启动只读服务：
+
+```bash
+sudo timesync api --listen 127.0.0.1:8080
+```
+
+其他进程通过以下方式调用：
+
+```bash
+curl -sS http://127.0.0.1:8080/v1/status
+curl -i http://127.0.0.1:8080/v1/readiness
+curl -N http://127.0.0.1:8080/v1/events
+```
+
+| 接口 | 契约 |
+|------|------|
+| `GET /v1/status` | HTTP `200`，响应体为 `timesync status` JSON 报告 |
+| `GET /v1/readiness` | 就绪时返回 HTTP `200`；收敛中、降级、失锁、`unmanaged` 或状态不可用时返回 HTTP `503` |
+| `GET /v1/events` | Server-Sent Events：初始 `snapshot`，随后发布 `ready` 与 `lost` 状态转换 |
+
+就绪事件封装使用 `1.0` schema；嵌套状态报告保留自身 schema 版本。服务默认每秒采集一次状态，所有调用方共享缓存结果，每 15 秒发送 SSE keepalive，并允许 32 个并发事件客户端。慢速 SSE 流会关闭；`EventSource` 一秒后重连并获取最新 `snapshot`。
+
+默认回环监听将访问范围限定在本机。跨主机调用可通过 SSH 端口转发复用 SSH 认证：
+
+```bash
+ssh -L 8080:127.0.0.1:8080 <host>
+curl -i http://127.0.0.1:8080/v1/readiness
+```
+
+网络监听需要显式授权：
+
+```bash
+sudo timesync api --listen 0.0.0.0:8080 --allow-remote
+```
+
+网络监听前端应配置带认证的 TLS 代理或同等级保护链路。
+
 ## 从 epoch 时钟回退中恢复
 
 当系统时钟回到 ~1970 时，用 RTC 快速启动，再交给 PTP 收敛：
@@ -149,6 +221,8 @@ PTP Master 还会额外等待 PHC 对齐并发布 GM 时间属性。
 ```bash
 timesync doctor
 timesync status [--output auto|fancy|plain|json]
+sudo timesync wait-ready [--timeout 2m] [--stable-for 5s] [--output plain|json]
+sudo timesync api [--listen 127.0.0.1:8080] [--allow-remote]
 timesync apply auto [--iface eth0] [--ntp-pool pool.ntp.org] [--ptp] [--dry-run] [--yes]
 timesync apply master --iface eth0 [--ptp] [--ntp-serve-cidr CIDR] [--dry-run] [--yes]
 timesync apply client --iface eth0 --source <host> [--ptp] [--dry-run] [--yes]

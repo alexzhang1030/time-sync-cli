@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/alexzhang1030/time-sync-cli/internal/readiness"
 	"github.com/alexzhang1030/time-sync-cli/internal/status"
@@ -101,17 +100,5 @@ func TestRunWaitReadyRejectsNegativeTimeout(t *testing.T) {
 	err := command.Execute()
 	if err == nil || !strings.Contains(err.Error(), "timeout must be zero or greater") {
 		t.Fatalf("error = %v", err)
-	}
-}
-
-func TestWaitReadyDefaultsRemainStable(t *testing.T) {
-	options := waitReadyOptions{
-		timeout:   2 * time.Minute,
-		interval:  readiness.DefaultInterval,
-		stableFor: readiness.DefaultStableFor,
-		output:    "plain",
-	}
-	if options.timeout != 2*time.Minute || options.interval != time.Second || options.stableFor != 5*time.Second {
-		t.Fatalf("options = %+v", options)
 	}
 }

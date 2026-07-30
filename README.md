@@ -10,6 +10,8 @@ Linux CLI/TUI for managing NTP and PTP time synchronization on robots, industria
 |---------|---------|
 | `timesync doctor` | Detect OS, systemd, binaries, interfaces, PTP hardware timestamping |
 | `timesync status` | Role-aware health dashboard, plain text, or JSON |
+| `timesync wait-ready` | Wait for stable overall synchronization health |
+| `timesync api` | Serve read-only status, readiness, and SSE transition events |
 | `timesync apply auto\|master\|client` | Apply NTP/PTP role configs with `--dry-run` and backups |
 | `timesync repair-clock` | Recover system time and PHC from RTC after an epoch reset |
 | `timesync publish-gm-time-properties` | Align PHC and publish valid GM UTC offset on a PTP master |
@@ -93,6 +95,76 @@ timesync status --output json    # structured output
 
 The report includes configured role, clock source flow, NTP/PTP health, systemd unit state, and PHC/RTC residuals.
 
+## Readiness, hooks, and HTTP API
+
+Overall readiness uses the same role-aware health model as `timesync status`. The default five-second stable window absorbs short convergence changes.
+
+### Wait from a script or systemd unit
+
+```bash
+sudo timesync wait-ready --timeout 2m --stable-for 5s
+sudo timesync wait-ready --timeout 2m --stable-for 5s --output json
+```
+
+Exit status `0` signals readiness. A timeout or cancellation produces a nonzero exit status with the last overall health state.
+
+Use `ExecStartPost` as a local completion hook:
+
+```ini
+[Unit]
+Description=Start robot workload after time synchronization is ready
+After=network-online.target chrony.service ptp4l.service phc2sys.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/timesync wait-ready --timeout 2m --stable-for 5s
+ExecStartPost=/usr/local/bin/on-timesync-ready
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+```
+
+### Call the HTTP interface
+
+Start the read-only server:
+
+```bash
+sudo timesync api --listen 127.0.0.1:8080
+```
+
+Query it from another process:
+
+```bash
+curl -sS http://127.0.0.1:8080/v1/status
+curl -i http://127.0.0.1:8080/v1/readiness
+curl -N http://127.0.0.1:8080/v1/events
+```
+
+| Endpoint | Contract |
+|----------|----------|
+| `GET /v1/status` | HTTP `200` with the `timesync status` JSON report |
+| `GET /v1/readiness` | HTTP `200` when ready; HTTP `503` while converging, degraded, lost, `unmanaged`, or unavailable |
+| `GET /v1/events` | Server-Sent Events: initial `snapshot`, then `ready` and `lost` transitions |
+
+The readiness envelope uses schema `1.0`; the nested status report keeps its own schema version. The server polls once per second, shares one cached observation across clients, sends SSE keepalives every 15 seconds, and accepts up to 32 event clients by default. A slow SSE stream closes; `EventSource` reconnects after one second and receives a fresh `snapshot`.
+
+The default loopback listener keeps access local. SSH forwarding reuses SSH authentication for cross-host calls:
+
+```bash
+ssh -L 8080:127.0.0.1:8080 <host>
+curl -i http://127.0.0.1:8080/v1/readiness
+```
+
+A network listener requires explicit authorization:
+
+```bash
+sudo timesync api --listen 0.0.0.0:8080 --allow-remote
+```
+
+Place an authenticated TLS proxy or an equivalent protected network path in front of a network listener.
+
 ## Recover from an epoch clock reset
 
 When the system clock falls back to ~1970, bootstrap from RTC and let PTP converge:
@@ -149,6 +221,8 @@ Generated files:
 ```bash
 timesync doctor
 timesync status [--output auto|fancy|plain|json]
+sudo timesync wait-ready [--timeout 2m] [--stable-for 5s] [--output plain|json]
+sudo timesync api [--listen 127.0.0.1:8080] [--allow-remote]
 timesync apply auto [--iface eth0] [--ntp-pool pool.ntp.org] [--ptp] [--dry-run] [--yes]
 timesync apply master --iface eth0 [--ptp] [--ntp-serve-cidr CIDR] [--dry-run] [--yes]
 timesync apply client --iface eth0 --source <host> [--ptp] [--dry-run] [--yes]

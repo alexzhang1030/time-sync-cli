@@ -40,6 +40,7 @@ func Execute() {
 func init() {
 	rootCmd.AddCommand(doctorCmd())
 	rootCmd.AddCommand(statusCmd())
+	rootCmd.AddCommand(apiCmd())
 	rootCmd.AddCommand(applyCmd())
 	rootCmd.AddCommand(bootGuardCmd())
 	rootCmd.AddCommand(publishGMTimePropertiesCmd())
