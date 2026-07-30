@@ -45,6 +45,7 @@ func init() {
 	rootCmd.AddCommand(publishGMTimePropertiesCmd())
 	rootCmd.AddCommand(guardPTPCmd())
 	rootCmd.AddCommand(waitPTPCmd())
+	rootCmd.AddCommand(waitReadyCmd())
 	rootCmd.AddCommand(repairClockCmd())
 	rootCmd.AddCommand(rollbackCmd())
 	rootCmd.AddCommand(uninstallCmd())
