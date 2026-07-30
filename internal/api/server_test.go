@@ -114,12 +114,13 @@ func TestSubscribersReceiveReadyAndLostTransitions(t *testing.T) {
 	}, Options{
 		PollInterval: time.Hour,
 		StableFor:    0,
+		BootID:       "test-boot",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	server.observeAt(time.Unix(1_700_000_000, 0))
-	_, events, unsubscribe, ok := server.subscribe()
+	_, events, unsubscribe, ok := server.subscribe("")
 	if !ok {
 		t.Fatal("subscription rejected")
 	}
@@ -136,8 +137,11 @@ func TestSubscribersReceiveReadyAndLostTransitions(t *testing.T) {
 	if lost.Event.Type != readiness.EventLost || lost.Event.Ready {
 		t.Fatalf("lost event = %+v", lost)
 	}
-	if lost.ID <= ready.ID {
-		t.Fatalf("event IDs ready=%d lost=%d", ready.ID, lost.ID)
+	if lost.Sequence <= ready.Sequence {
+		t.Fatalf("event sequences ready=%d lost=%d", ready.Sequence, lost.Sequence)
+	}
+	if ready.ID != "test-boot:2" || lost.ID != "test-boot:3" {
+		t.Fatalf("event IDs ready=%q lost=%q", ready.ID, lost.ID)
 	}
 }
 
@@ -147,18 +151,19 @@ func TestEventClientCapacityIsBounded(t *testing.T) {
 	}, Options{
 		PollInterval:    time.Hour,
 		MaxEventClients: 1,
+		BootID:          "test-boot",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	server.observeAt(time.Unix(1_700_000_000, 0))
-	_, _, unsubscribe, ok := server.subscribe()
+	_, _, unsubscribe, ok := server.subscribe("")
 	if !ok {
 		t.Fatal("first subscription rejected")
 	}
 	defer unsubscribe()
 
-	if _, _, _, ok := server.subscribe(); ok {
+	if _, _, _, ok := server.subscribe(""); ok {
 		t.Fatal("subscription above capacity accepted")
 	}
 }
@@ -174,12 +179,13 @@ func TestSlowEventSubscriberIsDisconnected(t *testing.T) {
 	}, Options{
 		PollInterval:    time.Hour,
 		MaxEventClients: 1,
+		BootID:          "test-boot",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	server.observeAt(time.Unix(1_700_000_000, 0))
-	_, events, unsubscribe, ok := server.subscribe()
+	_, events, unsubscribe, ok := server.subscribe("")
 	if !ok {
 		t.Fatal("subscription rejected")
 	}
@@ -194,14 +200,102 @@ func TestSlowEventSubscriberIsDisconnected(t *testing.T) {
 	if received != 8 {
 		t.Fatalf("buffered events = %d, want 8", received)
 	}
-	if _, _, _, ok := server.subscribe(); ok {
+	if _, _, _, ok := server.subscribe(""); ok {
 		t.Fatal("overflowed client released capacity before handler exit")
 	}
 	unsubscribe()
-	if _, _, replacementUnsubscribe, ok := server.subscribe(); !ok {
+	if _, _, replacementUnsubscribe, ok := server.subscribe(""); !ok {
 		t.Fatal("replacement subscription rejected after handler exit")
 	} else {
 		replacementUnsubscribe()
+	}
+}
+
+func TestEventReplayResumesAfterLastEventID(t *testing.T) {
+	reports := []*status.Report{
+		apiDegradedReport(),
+		apiHealthyReport(),
+		apiDegradedReport(),
+	}
+	index := 0
+	server, err := New(func() (*status.Report, error) {
+		report := reports[index]
+		index++
+		return report, nil
+	}, Options{
+		PollInterval:   time.Hour,
+		ReplayCapacity: 8,
+		BootID:         "test-boot",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range reports {
+		server.observeAt(time.Unix(1_700_000_000+int64(i), 0))
+	}
+
+	replay, _, unsubscribe, ok := server.subscribe("test-boot:1")
+	if !ok {
+		t.Fatal("subscription rejected")
+	}
+	defer unsubscribe()
+
+	if len(replay) != 3 {
+		t.Fatalf("replay length = %d, want 3", len(replay))
+	}
+	if replay[0].ID != "test-boot:2" || replay[0].Event.Type != readiness.EventReady {
+		t.Fatalf("first replay event = %+v", replay[0])
+	}
+	if replay[1].ID != "test-boot:3" || replay[1].Event.Type != readiness.EventLost {
+		t.Fatalf("second replay event = %+v", replay[1])
+	}
+	if replay[2].ID != "" || replay[2].Event.Reason != "reconnect_snapshot" {
+		t.Fatalf("reconnect snapshot = %+v", replay[2])
+	}
+}
+
+func TestEventReplayResetsOutsideRetainedRange(t *testing.T) {
+	observation := 0
+	server, err := New(func() (*status.Report, error) {
+		observation++
+		if observation%2 == 0 {
+			return apiHealthyReport(), nil
+		}
+		return apiDegradedReport(), nil
+	}, Options{
+		PollInterval:   time.Hour,
+		ReplayCapacity: 2,
+		BootID:         "test-boot",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 4; i++ {
+		server.observeAt(time.Unix(1_700_000_000+int64(i), 0))
+	}
+
+	replay, _, unsubscribe, ok := server.subscribe("test-boot:1")
+	if !ok {
+		t.Fatal("subscription rejected")
+	}
+	defer unsubscribe()
+	if len(replay) != 1 || replay[0].Event.Reason != "replay_reset" || replay[0].ID != "test-boot:4" {
+		t.Fatalf("replay reset = %+v", replay)
+	}
+}
+
+func TestEventReplayDetectsBootChange(t *testing.T) {
+	server := startTestServer(t, func() (*status.Report, error) {
+		return apiHealthyReport(), nil
+	}, 0)
+
+	replay, _, unsubscribe, ok := server.subscribe("old-boot:42")
+	if !ok {
+		t.Fatal("subscription rejected")
+	}
+	defer unsubscribe()
+	if len(replay) != 1 || replay[0].Event.Reason != "boot_changed" {
+		t.Fatalf("boot change replay = %+v", replay)
 	}
 }
 
@@ -241,6 +335,12 @@ func TestNewValidatesObservationOptions(t *testing.T) {
 	if _, err := New(collector, Options{PollInterval: time.Second, MaxEventClients: -1}); err == nil {
 		t.Fatal("negative event client limit accepted")
 	}
+	if _, err := New(collector, Options{PollInterval: time.Second, ReplayCapacity: -1}); err == nil {
+		t.Fatal("negative replay capacity accepted")
+	}
+	if _, err := New(collector, Options{PollInterval: time.Second, BootID: "bad:boot"}); err == nil {
+		t.Fatal("invalid boot ID accepted")
+	}
 }
 
 func startTestServer(t *testing.T, collector func() (*status.Report, error), stableFor time.Duration) *Server {
@@ -248,6 +348,7 @@ func startTestServer(t *testing.T, collector func() (*status.Report, error), sta
 	server, err := New(collector, Options{
 		PollInterval: time.Hour,
 		StableFor:    stableFor,
+		BootID:       "test-boot",
 	})
 	if err != nil {
 		t.Fatal(err)

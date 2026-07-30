@@ -21,6 +21,9 @@ func TestTrackerEmitsReadyAfterStableWindow(t *testing.T) {
 	if first.Ready || event == nil || event.Type != EventSnapshot {
 		t.Fatalf("first observation = %+v, event = %+v", first, event)
 	}
+	if event.PreviousHealth != status.HealthUnknown || event.Reason != "initial_observation" {
+		t.Fatalf("initial event metadata = %+v", event)
+	}
 
 	pending, event := tracker.Observe(start.Add(4*time.Second), report, nil)
 	if pending.Ready || event != nil {
@@ -30,6 +33,9 @@ func TestTrackerEmitsReadyAfterStableWindow(t *testing.T) {
 	ready, event := tracker.Observe(start.Add(5*time.Second), report, nil)
 	if !ready.Ready || event == nil || event.Type != EventReady {
 		t.Fatalf("ready observation = %+v, event = %+v", ready, event)
+	}
+	if event.PreviousHealth != status.HealthHealthy || event.Reason != "stable_window_satisfied" {
+		t.Fatalf("ready event metadata = %+v", event)
 	}
 }
 
@@ -51,6 +57,9 @@ func TestTrackerEmitsLostImmediately(t *testing.T) {
 	if lost.Ready || event == nil || event.Type != EventLost {
 		t.Fatalf("lost observation = %+v, event = %+v", lost, event)
 	}
+	if event.PreviousHealth != status.HealthHealthy || event.Reason != "health_degraded" {
+		t.Fatalf("lost event metadata = %+v", event)
+	}
 }
 
 func TestTrackerTreatsCollectionErrorAsLost(t *testing.T) {
@@ -67,6 +76,9 @@ func TestTrackerTreatsCollectionErrorAsLost(t *testing.T) {
 	}
 	if event == nil || event.Type != EventLost {
 		t.Fatalf("event = %+v", event)
+	}
+	if event.PreviousHealth != status.HealthHealthy || event.Reason != "collection_failed" {
+		t.Fatalf("event metadata = %+v", event)
 	}
 }
 

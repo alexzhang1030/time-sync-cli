@@ -1,0 +1,380 @@
+{
+  "openapi": "3.1.1",
+  "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+  "info": {
+    "title": "time-sync-cli integration API",
+    "version": "1.0.0",
+    "description": "Read-only status, stable readiness, transition events, and Prometheus metrics for time synchronization."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8080",
+      "description": "Loopback TCP listener"
+    }
+  ],
+  "paths": {
+    "/v1/status": {
+      "get": {
+        "operationId": "getTimeSyncStatus",
+        "summary": "Read the cached role-aware time synchronization status",
+        "responses": {
+          "200": {
+            "description": "Current status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusReport"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/readiness": {
+      "get": {
+        "operationId": "getTimeSyncReadiness",
+        "summary": "Read stable time synchronization readiness",
+        "responses": {
+          "200": {
+            "description": "Time synchronization remained healthy for the configured stability window",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessSnapshot"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Readiness is starting or the current state is unready",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ReadinessSnapshot"
+                    },
+                    {
+                      "$ref": "#/components/schemas/APIError"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/events": {
+      "get": {
+        "operationId": "streamTimeSyncReadinessEvents",
+        "summary": "Stream readiness snapshots and transitions",
+        "parameters": [
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "description": "Boot-scoped event cursor in <boot_id>:<sequence> form",
+            "schema": {
+              "type": "string",
+              "maxLength": 256
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Server-sent event stream. Each data field is a ReadinessEvent JSON object.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "operationId": "getTimeSyncMetrics",
+        "summary": "Read Prometheus metrics",
+        "responses": {
+          "200": {
+            "description": "Prometheus text exposition",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "responses": {
+      "ServiceUnavailable": {
+        "description": "The requested observation is currently unavailable",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/APIError"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "HealthState": {
+        "type": "string",
+        "enum": [
+          "healthy",
+          "degraded",
+          "unhealthy",
+          "unknown",
+          "disabled",
+          "inactive",
+          "not_applicable",
+          "unmanaged"
+        ]
+      },
+      "HealthSummary": {
+        "type": "object",
+        "required": [
+          "overall",
+          "ntp",
+          "ptp_link",
+          "ptp_accuracy",
+          "clock",
+          "discipline",
+          "guard"
+        ],
+        "properties": {
+          "overall": {
+            "$ref": "#/components/schemas/HealthState"
+          },
+          "ntp": {
+            "$ref": "#/components/schemas/HealthState"
+          },
+          "ptp_link": {
+            "$ref": "#/components/schemas/HealthState"
+          },
+          "ptp_accuracy": {
+            "$ref": "#/components/schemas/HealthState"
+          },
+          "clock": {
+            "$ref": "#/components/schemas/HealthState"
+          },
+          "discipline": {
+            "$ref": "#/components/schemas/HealthState"
+          },
+          "guard": {
+            "$ref": "#/components/schemas/HealthState"
+          }
+        },
+        "additionalProperties": false
+      },
+      "StatusReport": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "health",
+          "chrony",
+          "ptp",
+          "clock",
+          "systemd",
+          "role",
+          "configured_role",
+          "configured_ptp",
+          "management_state",
+          "source",
+          "offset",
+          "healthy",
+          "ntp_health",
+          "ptp_health",
+          "clock_health",
+          "system_clock_source",
+          "clock_flow"
+        ],
+        "properties": {
+          "schema_version": {
+            "type": "string",
+            "const": "1.2"
+          },
+          "health": {
+            "$ref": "#/components/schemas/HealthSummary"
+          },
+          "chrony": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "ptp": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "clock": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "systemd": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "role": {
+            "type": "string"
+          },
+          "configured_role": {
+            "type": "string"
+          },
+          "configured_ptp": {
+            "type": "boolean"
+          },
+          "management_state": {
+            "type": "string"
+          },
+          "management_detail": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "offset": {
+            "type": "string"
+          },
+          "healthy": {
+            "type": "boolean"
+          },
+          "ntp_health": {
+            "type": "boolean"
+          },
+          "ptp_health": {
+            "type": "string"
+          },
+          "clock_health": {
+            "type": "string"
+          },
+          "system_clock_source": {
+            "type": "string"
+          },
+          "clock_flow": {
+            "type": "string"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "ReadinessSnapshot": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "observed_at",
+          "ready",
+          "health",
+          "stable_for"
+        ],
+        "properties": {
+          "schema_version": {
+            "type": "string",
+            "const": "1.1"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "health": {
+            "$ref": "#/components/schemas/HealthState"
+          },
+          "stable_for": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/StatusReport"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "ReadinessEvent": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ReadinessSnapshot"
+          },
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "boot_id",
+              "previous_health",
+              "reason"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "snapshot",
+                  "ready",
+                  "lost"
+                ]
+              },
+              "boot_id": {
+                "type": "string",
+                "maxLength": 128
+              },
+              "previous_health": {
+                "$ref": "#/components/schemas/HealthState"
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "APIError": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": [
+              "code",
+              "message"
+            ],
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  }
+}

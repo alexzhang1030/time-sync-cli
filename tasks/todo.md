@@ -2,11 +2,11 @@
 
 - [x] Stable `wait-ready` CLI
 - [x] Cached read-only HTTP status/readiness/SSE API
-- [ ] OpenAPI 3.1 contract
-- [ ] AsyncAPI 3.0 SSE contract
-- [ ] Boot-scoped event IDs and bounded `Last-Event-ID` replay
-- [ ] Event reason and previous-health fields
-- [ ] Golden contract fixtures
+- [x] OpenAPI 3.1 contract
+- [x] AsyncAPI 3.0 SSE contract
+- [x] Boot-scoped event IDs and bounded `Last-Event-ID` replay
+- [x] Event reason and previous-health fields
+- [x] Golden contract fixtures
 - [ ] Unix socket listener and permissions
 - [ ] Hardened `timesync-api.service`
 - [ ] Package systemd and sysusers assets

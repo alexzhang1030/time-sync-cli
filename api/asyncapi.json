@@ -1,0 +1,145 @@
+{
+  "asyncapi": "3.0.0",
+  "info": {
+    "title": "time-sync-cli readiness events",
+    "version": "1.0.0",
+    "description": "Server-sent readiness snapshots and ready/lost transitions."
+  },
+  "defaultContentType": "application/json",
+  "servers": {
+    "loopback": {
+      "host": "127.0.0.1:8080",
+      "pathname": "/v1/events",
+      "protocol": "http",
+      "description": "Loopback HTTP SSE endpoint"
+    }
+  },
+  "channels": {
+    "readinessEvents": {
+      "address": "/v1/events",
+      "title": "Readiness event stream",
+      "description": "Clients receive an initial snapshot and readiness transitions. Last-Event-ID resumes retained transitions.",
+      "messages": {
+        "readinessEvent": {
+          "$ref": "#/components/messages/ReadinessEvent"
+        }
+      }
+    }
+  },
+  "operations": {
+    "receiveReadinessEvents": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/readinessEvents"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/readinessEvents/messages/readinessEvent"
+        }
+      ],
+      "bindings": {
+        "http": {
+          "method": "GET",
+          "bindingVersion": "0.3.0"
+        }
+      },
+      "x-sse": {
+        "eventField": "type",
+        "idFormat": "<boot_id>:<sequence>",
+        "reconnectHeader": "Last-Event-ID",
+        "retryMilliseconds": 1000,
+        "replayResetReasons": [
+          "boot_changed",
+          "invalid_last_event_id",
+          "replay_reset"
+        ]
+      }
+    }
+  },
+  "components": {
+    "messages": {
+      "ReadinessEvent": {
+        "name": "ReadinessEvent",
+        "title": "Time synchronization readiness event",
+        "contentType": "application/json",
+        "payload": {
+          "$ref": "#/components/schemas/ReadinessEvent"
+        }
+      }
+    },
+    "schemas": {
+      "HealthState": {
+        "type": "string",
+        "enum": [
+          "healthy",
+          "degraded",
+          "unhealthy",
+          "unknown",
+          "disabled",
+          "inactive",
+          "not_applicable",
+          "unmanaged"
+        ]
+      },
+      "ReadinessEvent": {
+        "type": "object",
+        "required": [
+          "type",
+          "boot_id",
+          "previous_health",
+          "reason",
+          "schema_version",
+          "observed_at",
+          "ready",
+          "health",
+          "stable_for"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "snapshot",
+              "ready",
+              "lost"
+            ]
+          },
+          "boot_id": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "previous_health": {
+            "$ref": "#/components/schemas/HealthState"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "schema_version": {
+            "type": "string",
+            "const": "1.1"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "health": {
+            "$ref": "#/components/schemas/HealthState"
+          },
+          "stable_for": {
+            "type": "string"
+          },
+          "status": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  }
+}

@@ -11,7 +11,7 @@ import (
 
 const (
 	// SchemaVersion identifies the readiness event envelope.
-	SchemaVersion = "1.0"
+	SchemaVersion = "1.1"
 
 	DefaultInterval  = time.Second
 	DefaultStableFor = 5 * time.Second
@@ -42,7 +42,10 @@ type Snapshot struct {
 
 // Event records an initial snapshot or a readiness state transition.
 type Event struct {
-	Type EventType `json:"type"`
+	Type           EventType          `json:"type"`
+	BootID         string             `json:"boot_id"`
+	PreviousHealth status.HealthState `json:"previous_health"`
+	Reason         string             `json:"reason"`
 	Snapshot
 }
 
@@ -58,6 +61,7 @@ type Tracker struct {
 	readySince  time.Time
 	ready       bool
 	initialized bool
+	lastHealth  status.HealthState
 }
 
 // NewTracker creates a readiness state tracker.
@@ -72,6 +76,10 @@ func NewTracker(stableFor time.Duration) (*Tracker, error) {
 func (t *Tracker) Observe(observedAt time.Time, report *status.Report, collectErr error) (Snapshot, *Event) {
 	wasInitialized := t.initialized
 	wasReady := t.ready
+	previousHealth := t.lastHealth
+	if !wasInitialized {
+		previousHealth = status.HealthUnknown
+	}
 	t.initialized = true
 
 	rawReady := collectErr == nil && report != nil && report.Health.Overall == status.HealthHealthy
@@ -101,20 +109,37 @@ func (t *Tracker) Observe(observedAt time.Time, report *status.Report, collectEr
 	} else if report == nil {
 		snapshot.Error = "status collector returned an empty report"
 	}
+	t.lastHealth = snapshot.Health
 
 	eventType := EventType("")
+	reason := ""
 	switch {
 	case !wasInitialized:
 		eventType = EventSnapshot
+		reason = "initial_observation"
 	case !wasReady && t.ready:
 		eventType = EventReady
+		reason = "stable_window_satisfied"
 	case wasReady && !t.ready:
 		eventType = EventLost
+		switch {
+		case collectErr != nil:
+			reason = "collection_failed"
+		case report == nil:
+			reason = "status_unavailable"
+		default:
+			reason = "health_" + string(snapshot.Health)
+		}
 	}
 	if eventType == "" {
 		return snapshot, nil
 	}
-	return snapshot, &Event{Type: eventType, Snapshot: snapshot}
+	return snapshot, &Event{
+		Type:           eventType,
+		PreviousHealth: previousHealth,
+		Reason:         reason,
+		Snapshot:       snapshot,
+	}
 }
 
 // Wait blocks until overall time synchronization health remains ready for the

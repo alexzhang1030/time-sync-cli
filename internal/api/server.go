@@ -2,11 +2,14 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,6 +24,7 @@ const (
 
 	DefaultHeartbeat       = 15 * time.Second
 	DefaultMaxEventClients = 32
+	DefaultReplayCapacity  = 256
 )
 
 // Options controls status observation for the HTTP interface.
@@ -29,6 +33,8 @@ type Options struct {
 	StableFor       time.Duration
 	Heartbeat       time.Duration
 	MaxEventClients int
+	ReplayCapacity  int
+	BootID          string
 }
 
 // Server exposes cached, read-only time synchronization state over HTTP.
@@ -42,6 +48,8 @@ type Server struct {
 	latest    readiness.Snapshot
 	observed  bool
 	sequence  uint64
+	bootID    string
+	history   []publishedEvent
 
 	nextSubscriberID uint64
 	subscribers      map[uint64]*eventSubscriber
@@ -67,6 +75,16 @@ func New(collect readiness.Collector, options Options) (*Server, error) {
 	if options.MaxEventClients < 0 {
 		return nil, errors.New("maximum event clients must be greater than zero")
 	}
+	if options.ReplayCapacity == 0 {
+		options.ReplayCapacity = DefaultReplayCapacity
+	}
+	if options.ReplayCapacity < 0 {
+		return nil, errors.New("event replay capacity must be greater than zero")
+	}
+	bootID, err := resolveBootID(options.BootID)
+	if err != nil {
+		return nil, err
+	}
 	tracker, err := readiness.NewTracker(options.StableFor)
 	if err != nil {
 		return nil, err
@@ -75,6 +93,7 @@ func New(collect readiness.Collector, options Options) (*Server, error) {
 		collect:     collect,
 		options:     options,
 		tracker:     tracker,
+		bootID:      bootID,
 		subscribers: make(map[uint64]*eventSubscriber),
 	}, nil
 }
@@ -126,9 +145,16 @@ func (s *Server) recordObservation(observedAt time.Time, report *status.Report, 
 	s.mu.Lock()
 	s.latest = snapshot
 	s.observed = true
-	s.sequence++
 	if event != nil {
-		s.broadcastLocked(publishedEvent{ID: s.sequence, Event: *event})
+		s.sequence++
+		event.BootID = s.bootID
+		published := publishedEvent{
+			ID:       formatEventID(s.bootID, s.sequence),
+			Sequence: s.sequence,
+			Event:    *event,
+		}
+		s.appendHistoryLocked(published)
+		s.broadcastLocked(published)
 	}
 	s.mu.Unlock()
 }
@@ -178,7 +204,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	initial, events, unsubscribe, ok := s.subscribe()
+	initial, events, unsubscribe, ok := s.subscribe(r.Header.Get("Last-Event-ID"))
 	if !ok {
 		writeAPIError(w, http.StatusServiceUnavailable, "EVENT_CAPACITY_REACHED", "event client capacity is reached")
 		return
@@ -191,8 +217,10 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if _, err := fmt.Fprint(w, "retry: 1000\n"); err != nil {
 		return
 	}
-	if err := writeSSE(w, initial); err != nil {
-		return
+	for _, event := range initial {
+		if err := writeSSE(w, event); err != nil {
+			return
+		}
 	}
 	flusher.Flush()
 
@@ -220,8 +248,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 type publishedEvent struct {
-	ID    uint64
-	Event readiness.Event
+	ID       string
+	Sequence uint64
+	Event    readiness.Event
 }
 
 type eventSubscriber struct {
@@ -229,24 +258,18 @@ type eventSubscriber struct {
 	closed bool
 }
 
-func (s *Server) subscribe() (publishedEvent, <-chan publishedEvent, func(), bool) {
+func (s *Server) subscribe(lastEventID string) ([]publishedEvent, <-chan publishedEvent, func(), bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.observed || len(s.subscribers) >= s.options.MaxEventClients {
-		return publishedEvent{}, nil, func() {}, false
+		return nil, nil, func() {}, false
 	}
 
 	s.nextSubscriberID++
 	subscriberID := s.nextSubscriberID
 	subscriber := &eventSubscriber{events: make(chan publishedEvent, 8)}
 	s.subscribers[subscriberID] = subscriber
-	initial := publishedEvent{
-		ID: s.sequence,
-		Event: readiness.Event{
-			Type:     readiness.EventSnapshot,
-			Snapshot: publicSnapshot(s.latest),
-		},
-	}
+	initial := s.replayLocked(lastEventID)
 	unsubscribe := func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -259,6 +282,63 @@ func (s *Server) subscribe() (publishedEvent, <-chan publishedEvent, func(), boo
 		}
 	}
 	return initial, subscriber.events, unsubscribe, true
+}
+
+func (s *Server) replayLocked(lastEventID string) []publishedEvent {
+	lastEventID = strings.TrimSpace(lastEventID)
+	if lastEventID == "" {
+		return []publishedEvent{s.snapshotEventLocked("connection_snapshot", true)}
+	}
+
+	bootID, sequence, ok := parseEventID(lastEventID)
+	if !ok {
+		return []publishedEvent{s.snapshotEventLocked("invalid_last_event_id", true)}
+	}
+	if bootID != s.bootID {
+		return []publishedEvent{s.snapshotEventLocked("boot_changed", true)}
+	}
+	if sequence > s.sequence {
+		return []publishedEvent{s.snapshotEventLocked("replay_reset", true)}
+	}
+	if len(s.history) > 0 && sequence+1 < s.history[0].Sequence {
+		return []publishedEvent{s.snapshotEventLocked("replay_reset", true)}
+	}
+
+	replay := make([]publishedEvent, 0, len(s.history)+1)
+	for _, event := range s.history {
+		if event.Sequence > sequence {
+			replay = append(replay, event)
+		}
+	}
+	replay = append(replay, s.snapshotEventLocked("reconnect_snapshot", false))
+	return replay
+}
+
+func (s *Server) snapshotEventLocked(reason string, includeCursor bool) publishedEvent {
+	event := publishedEvent{
+		Sequence: s.sequence,
+		Event: readiness.Event{
+			Type:           readiness.EventSnapshot,
+			BootID:         s.bootID,
+			PreviousHealth: s.latest.Health,
+			Reason:         reason,
+			Snapshot:       publicSnapshot(s.latest),
+		},
+	}
+	if includeCursor {
+		event.ID = formatEventID(s.bootID, s.sequence)
+	}
+	return event
+}
+
+func (s *Server) appendHistoryLocked(event publishedEvent) {
+	s.history = append(s.history, event)
+	overflow := len(s.history) - s.options.ReplayCapacity
+	if overflow <= 0 {
+		return
+	}
+	copy(s.history, s.history[overflow:])
+	s.history = s.history[:s.options.ReplayCapacity]
 }
 
 func (s *Server) broadcastLocked(event publishedEvent) {
@@ -281,14 +361,69 @@ func writeSSE(w http.ResponseWriter, event publishedEvent) error {
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(
-		w,
-		"id: %s\nevent: %s\ndata: %s\n\n",
-		strconv.FormatUint(event.ID, 10),
-		event.Event.Type,
-		data,
-	)
+	if event.ID != "" {
+		if _, err = fmt.Fprintf(w, "id: %s\n", event.ID); err != nil {
+			return err
+		}
+	}
+	_, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event.Event.Type, data)
 	return err
+}
+
+func formatEventID(bootID string, sequence uint64) string {
+	return bootID + ":" + strconv.FormatUint(sequence, 10)
+}
+
+func parseEventID(value string) (string, uint64, bool) {
+	if len(value) > 256 || strings.ContainsAny(value, "\r\n") {
+		return "", 0, false
+	}
+	separator := strings.LastIndexByte(value, ':')
+	if separator <= 0 || separator == len(value)-1 {
+		return "", 0, false
+	}
+	sequence, err := strconv.ParseUint(value[separator+1:], 10, 64)
+	if err != nil {
+		return "", 0, false
+	}
+	return value[:separator], sequence, true
+}
+
+func resolveBootID(configured string) (string, error) {
+	configured = strings.TrimSpace(configured)
+	if configured != "" {
+		if !validBootID(configured) {
+			return "", errors.New("boot ID must contain only letters, numbers, dots, underscores, or hyphens")
+		}
+		return configured, nil
+	}
+	if data, err := os.ReadFile("/proc/sys/kernel/random/boot_id"); err == nil {
+		if value := strings.TrimSpace(string(data)); validBootID(value) {
+			return value, nil
+		}
+	}
+	random := make([]byte, 16)
+	if _, err := rand.Read(random); err == nil {
+		return fmt.Sprintf("process-%x", random), nil
+	}
+	return fmt.Sprintf("process-%d", os.Getpid()), nil
+}
+
+func validBootID(value string) bool {
+	if value == "" || len(value) > 128 {
+		return false
+	}
+	for _, char := range value {
+		switch {
+		case char >= 'a' && char <= 'z':
+		case char >= 'A' && char <= 'Z':
+		case char >= '0' && char <= '9':
+		case char == '.', char == '_', char == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func publicSnapshot(snapshot readiness.Snapshot) readiness.Snapshot {
