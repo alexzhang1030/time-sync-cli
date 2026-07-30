@@ -11,7 +11,38 @@ permissions:
   contents: read
 
 jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.0
+
+      - uses: actions/setup-go@v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Unit and contract tests
+        run: go test -count=1 ./...
+
+      - name: Race tests
+        run: go test -race ./internal/api ./internal/apply ./internal/control ./internal/readiness ./internal/cmd ./pkg/timesyncclient
+
+      - name: Static analysis
+        run: |
+          go vet ./...
+          test -z "$(find . -type f -name '*.go' -print0 | xargs -0 gofmt -l)"
+          git diff --check
+
+      - name: Contract and example checks
+        run: |
+          jq empty api/openapi.json api/asyncapi.json
+          go build -o /tmp/timesync-api-example ./examples/api/go
+          python3 -m unittest discover -s examples/api/python -p 'test_*.py'
+          bash -n scripts/test-api-smoke.sh scripts/acceptance-api-host.sh packaging/build-packages.sh
+          sh -n packaging/scripts/postinstall.sh packaging/scripts/preremove.sh packaging/scripts/postremove.sh
+
   test-and-build:
+    needs: quality
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -30,9 +61,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-
-      - name: Test
-        run: go test ./...
 
       - name: Build
         env:
@@ -67,6 +95,16 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Verify API and systemd assets
+        run: |
+          chmod +x timesync-linux-amd64 scripts/test-api-smoke.sh
+          scripts/test-api-smoke.sh ./timesync-linux-amd64
+          sudo install -m 0755 timesync-linux-amd64 /usr/bin/timesync
+          systemd-analyze verify packaging/systemd/timesync-api.service
+          install -D -m 0644 packaging/systemd/timesync-api.service /tmp/timesync-units/timesync-api.service
+          install -D -m 0644 packaging/systemd/timesync-api-control.conf.example /tmp/timesync-units/timesync-api.service.d/control.conf
+          SYSTEMD_UNIT_PATH=/tmp/timesync-units:/usr/lib/systemd/system:/lib/systemd/system systemd-analyze verify timesync-api.service
+
       - name: Install nfpm
         run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.41.2
 
@@ -76,8 +114,22 @@ jobs:
           packaging/build-packages.sh 0.0.0-ci amd64 timesync-linux-amd64 dist/packages
           test -n "$(ls dist/packages/*.deb dist/packages/*.rpm)"
 
+      - name: Inspect Debian package contents
+        run: |
+          DEB="$(find dist/packages -maxdepth 1 -name '*.deb' -print -quit)"
+          test -n "${DEB}"
+          dpkg-deb --contents "${DEB}" > package-contents.txt
+          grep -q 'usr/bin/timesync$' package-contents.txt
+          grep -q 'usr/lib/systemd/system/timesync-api.service$' package-contents.txt
+          grep -q 'usr/lib/sysusers.d/time-sync-cli.conf$' package-contents.txt
+          grep -q 'usr/share/doc/timesync/examples/timesync-api-control.conf$' package-contents.txt
+          dpkg-deb --control "${DEB}" /tmp/timesync-package-control
+          test -f /tmp/timesync-package-control/postinst
+          test -f /tmp/timesync-package-control/prerm
+          test -f /tmp/timesync-package-control/postrm
+
   package:
-    needs: test-and-build
+    needs: [test-and-build, package-smoke]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     strategy:

@@ -18,21 +18,25 @@ case "$ARCH" in
     ;;
 esac
 
+if [[ "$BINARY" != /* ]]; then
+  BINARY="${ROOT}/${BINARY#./}"
+fi
 if [[ ! -f "$BINARY" ]]; then
   echo "binary not found: $BINARY" >&2
   exit 1
 fi
+BINARY="$(cd "$(dirname "$BINARY")" && pwd)/$(basename "$BINARY")"
 
 VERSION="${VERSION#v}"
 mkdir -p "$OUTDIR"
-cp "$BINARY" timesync
-chmod 755 timesync
 
-export VERSION ARCH
-envsubst < packaging/nfpm.yaml.tpl > /tmp/timesync-nfpm.yaml
+NFPM_CONFIG="$(mktemp "${TMPDIR:-/tmp}/timesync-nfpm.XXXXXX")"
+trap 'rm -f "$NFPM_CONFIG"' EXIT
 
-nfpm pkg -f /tmp/timesync-nfpm.yaml --packager deb --target "$OUTDIR"
-nfpm pkg -f /tmp/timesync-nfpm.yaml --packager rpm --target "$OUTDIR"
+export VERSION ARCH BINARY
+envsubst '${VERSION} ${ARCH} ${BINARY}' < packaging/nfpm.yaml.tpl > "$NFPM_CONFIG"
 
-rm -f timesync /tmp/timesync-nfpm.yaml
+nfpm pkg -f "$NFPM_CONFIG" --packager deb --target "$OUTDIR"
+nfpm pkg -f "$NFPM_CONFIG" --packager rpm --target "$OUTDIR"
+
 ls -1 "$OUTDIR"

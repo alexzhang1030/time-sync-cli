@@ -22,7 +22,7 @@ recommends:
   - linuxptp
 
 contents:
-  - src: timesync
+  - src: "${BINARY}"
     dst: /usr/bin/timesync
     file_info:
       mode: 0755
@@ -34,9 +34,14 @@ contents:
     dst: /usr/lib/sysusers.d/time-sync-cli.conf
     file_info:
       mode: 0644
+  - src: packaging/systemd/timesync-api-control.conf.example
+    dst: /usr/share/doc/timesync/examples/timesync-api-control.conf
+    file_info:
+      mode: 0644
 
 scripts:
   postinstall: packaging/scripts/postinstall.sh
+  preremove: packaging/scripts/preremove.sh
   postremove: packaging/scripts/postremove.sh
 
 deb:

@@ -1,0 +1,10 @@
+[Service]
+ExecStart=
+ExecStart=/usr/bin/timesync api --unix-socket /run/timesync/api.sock --unix-socket-mode 0660 --unix-socket-group timesync-api --enable-control --control-token-file /etc/timesync-cli/api.token --control-state-dir /var/lib/timesync-api
+StateDirectory=timesync-api
+StateDirectoryMode=0700
+TimeoutStopSec=2min
+RestrictAddressFamilies=
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+ReadWritePaths=
+ReadWritePaths=/run/timesync /run/lock /var/lib/timesync-api /etc/timesync-cli /etc/systemd/system
