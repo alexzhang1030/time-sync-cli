@@ -76,7 +76,12 @@ func (a *Applier) PlanUninstall() (*UninstallPlan, error) {
 
 // Uninstall removes timesync-managed role configuration and leaves the CLI installed.
 func Uninstall() error {
-	return DefaultApplier().Uninstall()
+	if os.Geteuid() != 0 {
+		return fmt.Errorf("uninstall requires root; re-run with sudo")
+	}
+	return WithMutationLock(func() error {
+		return DefaultApplier().Uninstall()
+	})
 }
 
 // Uninstall removes timesync-managed role configuration and restarts affected services.

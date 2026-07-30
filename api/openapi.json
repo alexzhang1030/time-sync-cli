@@ -1,0 +1,894 @@
+{
+  "openapi": "3.1.1",
+  "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+  "info": {
+    "title": "time-sync-cli integration API",
+    "version": "1.1.0",
+    "description": "Status, stable readiness, transition events, Prometheus metrics, and an opt-in authenticated control plane for time synchronization."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8080",
+      "description": "Loopback TCP listener"
+    },
+    {
+      "url": "http://localhost",
+      "description": "HTTP over the packaged Unix socket",
+      "x-unix-socket": "/run/timesync/api.sock"
+    }
+  ],
+  "paths": {
+    "/v1/status": {
+      "get": {
+        "operationId": "getTimeSyncStatus",
+        "summary": "Read the cached role-aware time synchronization status",
+        "responses": {
+          "200": {
+            "description": "Current status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusReport"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/readiness": {
+      "get": {
+        "operationId": "getTimeSyncReadiness",
+        "summary": "Read stable time synchronization readiness",
+        "responses": {
+          "200": {
+            "description": "Time synchronization remained healthy for the configured stability window",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessSnapshot"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Readiness is starting or the current state is unready",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ReadinessSnapshot"
+                    },
+                    {
+                      "$ref": "#/components/schemas/APIError"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/events": {
+      "get": {
+        "operationId": "streamTimeSyncReadinessEvents",
+        "summary": "Stream readiness snapshots and transitions",
+        "parameters": [
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "description": "Server-instance-scoped event cursor in <boot_id>:<sequence> form",
+            "schema": {
+              "type": "string",
+              "maxLength": 256
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Server-sent event stream. Each data field is a ReadinessEvent JSON object.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "operationId": "getTimeSyncMetrics",
+        "summary": "Read Prometheus metrics",
+        "responses": {
+          "200": {
+            "description": "Prometheus text exposition",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/control/jobs": {
+      "post": {
+        "operationId": "createTimeSyncControlJob",
+        "summary": "Create a serialized apply or rollback job",
+        "description": "This opt-in endpoint requires a private bearer token. dry_run defaults to true. Execution also requires confirm=true.",
+        "security": [
+          {
+            "ControlBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_.:-]+$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ControlJobRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "A new job was persisted and queued",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlJobEnvelope"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "The idempotency key resolved to the original job",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlJobEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/RequestTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/control/jobs/{job_id}": {
+      "get": {
+        "operationId": "getTimeSyncControlJob",
+        "summary": "Read a durable control job",
+        "security": [
+          {
+            "ControlBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^job-[A-Za-z0-9-]+$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Control job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlJob"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "ControlBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Owner-only control token. Use the Unix socket, loopback, or an authenticated TLS proxy."
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "Request validation failed",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/APIError"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Bearer authentication failed",
+        "headers": {
+          "WWW-Authenticate": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/APIError"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "The idempotency key belongs to another request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/APIError"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "The control job is unknown",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/APIError"
+            }
+          }
+        }
+      },
+      "RequestTooLarge": {
+        "description": "The control request body exceeds 16 KiB",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/APIError"
+            }
+          }
+        }
+      },
+      "UnsupportedMediaType": {
+        "description": "Content-Type must be application/json",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/APIError"
+            }
+          }
+        }
+      },
+      "InternalServerError": {
+        "description": "The control job service failed to persist or audit the request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/APIError"
+            }
+          }
+        }
+      },
+      "ServiceUnavailable": {
+        "description": "The API service or requested observation is currently unavailable",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/APIError"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "HealthState": {
+        "type": "string",
+        "enum": [
+          "healthy",
+          "degraded",
+          "unhealthy",
+          "unknown",
+          "disabled",
+          "inactive",
+          "not_applicable",
+          "unmanaged"
+        ]
+      },
+      "HealthSummary": {
+        "type": "object",
+        "required": [
+          "overall",
+          "ntp",
+          "ptp_link",
+          "ptp_accuracy",
+          "clock",
+          "discipline",
+          "guard"
+        ],
+        "properties": {
+          "overall": {
+            "$ref": "#/components/schemas/HealthState"
+          },
+          "ntp": {
+            "$ref": "#/components/schemas/HealthState"
+          },
+          "ptp_link": {
+            "$ref": "#/components/schemas/HealthState"
+          },
+          "ptp_accuracy": {
+            "$ref": "#/components/schemas/HealthState"
+          },
+          "clock": {
+            "$ref": "#/components/schemas/HealthState"
+          },
+          "discipline": {
+            "$ref": "#/components/schemas/HealthState"
+          },
+          "guard": {
+            "$ref": "#/components/schemas/HealthState"
+          }
+        },
+        "additionalProperties": true
+      },
+      "StatusReport": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "health",
+          "chrony",
+          "ptp",
+          "clock",
+          "systemd",
+          "role",
+          "configured_role",
+          "configured_ptp",
+          "management_state",
+          "source",
+          "offset",
+          "healthy",
+          "ntp_health",
+          "ptp_health",
+          "clock_health",
+          "system_clock_source",
+          "clock_flow"
+        ],
+        "properties": {
+          "schema_version": {
+            "type": "string",
+            "const": "1.2"
+          },
+          "health": {
+            "$ref": "#/components/schemas/HealthSummary"
+          },
+          "chrony": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "ptp": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "clock": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "systemd": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "role": {
+            "type": "string"
+          },
+          "configured_role": {
+            "type": "string"
+          },
+          "configured_ptp": {
+            "type": "boolean"
+          },
+          "management_state": {
+            "type": "string"
+          },
+          "management_detail": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "offset": {
+            "type": "string"
+          },
+          "healthy": {
+            "type": "boolean"
+          },
+          "ntp_health": {
+            "type": "boolean"
+          },
+          "ptp_health": {
+            "type": "string"
+          },
+          "clock_health": {
+            "type": "string"
+          },
+          "system_clock_source": {
+            "type": "string"
+          },
+          "clock_flow": {
+            "type": "string"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "ReadinessSnapshot": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "observed_at",
+          "ready",
+          "health",
+          "stable_for"
+        ],
+        "properties": {
+          "schema_version": {
+            "type": "string",
+            "const": "1.1"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "health": {
+            "$ref": "#/components/schemas/HealthState"
+          },
+          "stable_for": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/StatusReport"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "ReadinessEvent": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ReadinessSnapshot"
+          },
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "boot_id",
+              "previous_health",
+              "reason"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "snapshot",
+                  "ready",
+                  "lost"
+                ]
+              },
+              "boot_id": {
+                "type": "string",
+                "maxLength": 128
+              },
+              "previous_health": {
+                "$ref": "#/components/schemas/HealthState"
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "ApplyParameters": {
+        "type": "object",
+        "required": [
+          "role"
+        ],
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "master",
+              "client"
+            ]
+          },
+          "iface": {
+            "type": "string",
+            "maxLength": 15,
+            "pattern": "^[A-Za-z0-9_.-]+$"
+          },
+          "ntp_pool": {
+            "type": "string",
+            "maxLength": 253
+          },
+          "ntp_serve_cidr": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "source": {
+            "type": "string",
+            "maxLength": 253
+          },
+          "ptp": {
+            "type": "boolean"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "role": {
+                  "const": "client"
+                }
+              },
+              "required": [
+                "role"
+              ]
+            },
+            "then": {
+              "required": [
+                "iface",
+                "source"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "role": {
+                  "const": "master"
+                }
+              },
+              "required": [
+                "role"
+              ]
+            },
+            "then": {
+              "required": [
+                "iface"
+              ]
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "source"
+              ]
+            },
+            "then": {
+              "properties": {
+                "role": {
+                  "const": "client"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "ntp_serve_cidr"
+              ]
+            },
+            "then": {
+              "properties": {
+                "role": {
+                  "const": "master"
+                }
+              }
+            }
+          }
+        ],
+        "additionalProperties": false
+      },
+      "ControlJobRequest": {
+        "type": "object",
+        "required": [
+          "operation"
+        ],
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "apply",
+              "rollback"
+            ]
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": true
+          },
+          "confirm": {
+            "type": "boolean",
+            "default": false
+          },
+          "apply": {
+            "$ref": "#/components/schemas/ApplyParameters"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "apply"
+                }
+              },
+              "required": [
+                "operation"
+              ]
+            },
+            "then": {
+              "required": [
+                "apply"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "dry_run": {
+                  "const": false
+                }
+              },
+              "required": [
+                "dry_run"
+              ]
+            },
+            "then": {
+              "properties": {
+                "confirm": {
+                  "const": true
+                }
+              },
+              "required": [
+                "confirm"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "rollback"
+                }
+              },
+              "required": [
+                "operation"
+              ]
+            },
+            "then": {
+              "not": {
+                "required": [
+                  "apply"
+                ]
+              }
+            }
+          }
+        ],
+        "additionalProperties": true
+      },
+      "ControlJobResult": {
+        "type": "object",
+        "properties": {
+          "plan": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "rollback_plan": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "conflicts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "validation": {
+            "$ref": "#/components/schemas/StatusReport"
+          }
+        },
+        "additionalProperties": true
+      },
+      "ControlJob": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "id",
+          "operation",
+          "status",
+          "dry_run",
+          "confirmed",
+          "requested_at"
+        ],
+        "properties": {
+          "schema_version": {
+            "type": "string",
+            "const": "1.0"
+          },
+          "id": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "apply",
+              "rollback"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed"
+            ]
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "confirmed": {
+            "type": "boolean"
+          },
+          "apply": {
+            "$ref": "#/components/schemas/ApplyParameters"
+          },
+          "requested_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "completed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "result": {
+            "$ref": "#/components/schemas/ControlJobResult"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "ControlJobEnvelope": {
+        "type": "object",
+        "required": [
+          "job",
+          "replayed"
+        ],
+        "properties": {
+          "job": {
+            "$ref": "#/components/schemas/ControlJob"
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      },
+      "APIError": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": [
+              "code",
+              "message"
+            ],
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  }
+}

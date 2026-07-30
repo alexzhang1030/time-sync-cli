@@ -54,7 +54,15 @@ func LoadState(configDir string) (*State, error) {
 
 // Apply executes a plan with backup, config writes, and systemd reload.
 func Apply(plan *model.Plan) error {
-	return DefaultApplier().Apply(plan)
+	if os.Geteuid() != 0 {
+		return fmt.Errorf("apply requires root; re-run with sudo")
+	}
+	if plan == nil {
+		return fmt.Errorf("plan is nil")
+	}
+	return WithMutationLock(func() error {
+		return DefaultApplier().Apply(plan)
+	})
 }
 
 // DefaultApplier returns an applier using system paths.

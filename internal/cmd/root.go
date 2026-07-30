@@ -40,11 +40,13 @@ func Execute() {
 func init() {
 	rootCmd.AddCommand(doctorCmd())
 	rootCmd.AddCommand(statusCmd())
+	rootCmd.AddCommand(apiCmd())
 	rootCmd.AddCommand(applyCmd())
 	rootCmd.AddCommand(bootGuardCmd())
 	rootCmd.AddCommand(publishGMTimePropertiesCmd())
 	rootCmd.AddCommand(guardPTPCmd())
 	rootCmd.AddCommand(waitPTPCmd())
+	rootCmd.AddCommand(waitReadyCmd())
 	rootCmd.AddCommand(repairClockCmd())
 	rootCmd.AddCommand(rollbackCmd())
 	rootCmd.AddCommand(uninstallCmd())
