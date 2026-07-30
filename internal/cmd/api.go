@@ -23,10 +23,14 @@ const defaultAPIListenAddress = "127.0.0.1:8080"
 type apiCommandOptions struct {
 	listen          string
 	allowRemote     bool
+	unixSocket      string
+	unixSocketMode  string
+	unixSocketGroup string
 	interval        time.Duration
 	stableFor       time.Duration
 	heartbeat       time.Duration
 	maxEventClients int
+	replayCapacity  int
 }
 
 func apiCmd() *cobra.Command {
@@ -47,32 +51,36 @@ func newAPICmd(collect readiness.Collector) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&options.listen, "listen", defaultAPIListenAddress, "HTTP listen address")
 	cmd.Flags().BoolVar(&options.allowRemote, "allow-remote", false, "allow an HTTP listener beyond the local host")
+	cmd.Flags().StringVar(&options.unixSocket, "unix-socket", "", "serve HTTP over this Unix socket")
+	cmd.Flags().StringVar(&options.unixSocketMode, "unix-socket-mode", "0660", "Unix socket permission mode")
+	cmd.Flags().StringVar(&options.unixSocketGroup, "unix-socket-group", "", "Unix socket group name")
 	cmd.Flags().DurationVar(&options.interval, "interval", readiness.DefaultInterval, "status polling interval")
 	cmd.Flags().DurationVar(&options.stableFor, "stable-for", readiness.DefaultStableFor, "required continuous healthy duration")
 	cmd.Flags().DurationVar(&options.heartbeat, "event-heartbeat", timesyncapi.DefaultHeartbeat, "SSE keepalive interval")
 	cmd.Flags().IntVar(&options.maxEventClients, "max-event-clients", timesyncapi.DefaultMaxEventClients, "maximum concurrent SSE clients")
+	cmd.Flags().IntVar(&options.replayCapacity, "event-replay-capacity", timesyncapi.DefaultReplayCapacity, "number of readiness transitions retained for reconnects")
+	cmd.MarkFlagsMutuallyExclusive("listen", "unix-socket")
 	return cmd
 }
 
 func runAPI(ctx context.Context, cmd *cobra.Command, collect readiness.Collector, options apiCommandOptions) error {
-	if err := validateAPIListenAddress(options.listen, options.allowRemote); err != nil {
-		return err
-	}
 	apiServer, err := timesyncapi.New(collect, timesyncapi.Options{
 		PollInterval:    options.interval,
 		StableFor:       options.stableFor,
 		Heartbeat:       options.heartbeat,
 		MaxEventClients: options.maxEventClients,
+		ReplayCapacity:  options.replayCapacity,
 	})
 	if err != nil {
 		return fmt.Errorf("configure time synchronization API: %w", err)
 	}
 
-	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", options.listen)
+	listener, endpoint, cleanup, err := openAPIListener(ctx, options)
 	if err != nil {
-		return fmt.Errorf("listen for time synchronization API on %s: %w", options.listen, err)
+		return err
 	}
 	defer listener.Close()
+	defer cleanup()
 
 	serverCtx, cancelServer := context.WithCancel(ctx)
 	defer cancelServer()
@@ -89,8 +97,8 @@ func runAPI(ctx context.Context, cmd *cobra.Command, collect readiness.Collector
 
 	fmt.Fprintf(
 		cmd.OutOrStdout(),
-		"Time synchronization API listening on http://%s (status=/v1/status readiness=/v1/readiness events=/v1/events)\n",
-		listener.Addr(),
+		"Time synchronization API listening on %s (status=/v1/status readiness=/v1/readiness events=/v1/events metrics=/metrics)\n",
+		endpoint,
 	)
 
 	serveResult := make(chan error, 1)

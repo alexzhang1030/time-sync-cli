@@ -10,6 +10,11 @@
     {
       "url": "http://127.0.0.1:8080",
       "description": "Loopback TCP listener"
+    },
+    {
+      "url": "http://localhost",
+      "description": "HTTP over the packaged Unix socket",
+      "x-unix-socket": "/run/timesync/api.sock"
     }
   ],
   "paths": {

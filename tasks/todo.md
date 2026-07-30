@@ -7,9 +7,9 @@
 - [x] Boot-scoped event IDs and bounded `Last-Event-ID` replay
 - [x] Event reason and previous-health fields
 - [x] Golden contract fixtures
-- [ ] Unix socket listener and permissions
-- [ ] Hardened `timesync-api.service`
-- [ ] Package systemd and sysusers assets
+- [x] Unix socket listener and permissions
+- [x] Hardened `timesync-api.service`
+- [x] Package systemd and sysusers assets
 - [ ] Prometheus metrics
 - [ ] JSON transition logs
 - [ ] Go client package and example

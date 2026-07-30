@@ -26,6 +26,18 @@ contents:
     dst: /usr/bin/timesync
     file_info:
       mode: 0755
+  - src: packaging/systemd/timesync-api.service
+    dst: /usr/lib/systemd/system/timesync-api.service
+    file_info:
+      mode: 0644
+  - src: packaging/sysusers/time-sync-cli.conf
+    dst: /usr/lib/sysusers.d/time-sync-cli.conf
+    file_info:
+      mode: 0644
+
+scripts:
+  postinstall: packaging/scripts/postinstall.sh
+  postremove: packaging/scripts/postremove.sh
 
 deb:
   compression: gzip
