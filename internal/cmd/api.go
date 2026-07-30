@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -70,6 +71,9 @@ func runAPI(ctx context.Context, cmd *cobra.Command, collect readiness.Collector
 		Heartbeat:       options.heartbeat,
 		MaxEventClients: options.maxEventClients,
 		ReplayCapacity:  options.replayCapacity,
+		Logger: slog.New(slog.NewJSONHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{
+			Level: slog.LevelInfo,
+		})),
 	})
 	if err != nil {
 		return fmt.Errorf("configure time synchronization API: %w", err)

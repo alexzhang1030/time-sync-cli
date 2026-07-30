@@ -10,10 +10,10 @@
 - [x] Unix socket listener and permissions
 - [x] Hardened `timesync-api.service`
 - [x] Package systemd and sysusers assets
-- [ ] Prometheus metrics
-- [ ] JSON transition logs
-- [ ] Go client package and example
-- [ ] Python client example
+- [x] Prometheus metrics
+- [x] JSON transition logs
+- [x] Go client package and example
+- [x] Python client example
 - [ ] Opt-in bearer-authenticated control plane
 - [ ] Persistent idempotent job records
 - [ ] Serialized apply and rollback execution

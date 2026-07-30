@@ -1,8 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -315,6 +318,119 @@ func TestAPISetsSecurityHeaders(t *testing.T) {
 		if got := response.Header().Get(header); got != want {
 			t.Errorf("%s = %q, want %q", header, got, want)
 		}
+	}
+}
+
+func TestMetricsEndpointExportsCachedHealthAndOffset(t *testing.T) {
+	report := apiHealthyReport()
+	residual := int64(2_500_000)
+	report.Clock.PHCResidualNS = &residual
+	server := startTestServer(t, func() (*status.Report, error) {
+		return report, nil
+	}, 0)
+
+	response := performRequest(server.Handler(), http.MethodGet, metricsPath)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if got := response.Header().Get("Content-Type"); got != "text/plain; version=0.0.4; charset=utf-8" {
+		t.Fatalf("content type = %q", got)
+	}
+	for _, metric := range []string{
+		"timesync_ready 1",
+		`timesync_health_state{state="healthy"} 1`,
+		`timesync_offset_seconds{source="phc_residual"} 0.0025`,
+		"timesync_status_collection_errors_total 0",
+		"timesync_sse_clients 0",
+	} {
+		if !strings.Contains(response.Body.String(), metric) {
+			t.Errorf("metrics body is missing %q:\n%s", metric, response.Body.String())
+		}
+	}
+}
+
+func TestMetricsEndpointCountsCollectionErrorsAndClients(t *testing.T) {
+	server, err := New(func() (*status.Report, error) {
+		return nil, errors.New("collector detail")
+	}, Options{
+		PollInterval:    time.Hour,
+		MaxEventClients: 1,
+		BootID:          "test-boot",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.observeAt(time.Unix(1_700_000_000, 0))
+	_, _, unsubscribe, ok := server.subscribe("")
+	if !ok {
+		t.Fatal("subscription rejected")
+	}
+	defer unsubscribe()
+
+	response := performRequest(server.Handler(), http.MethodGet, metricsPath)
+	for _, metric := range []string{
+		"timesync_status_collection_errors_total 1",
+		"timesync_sse_clients 1",
+	} {
+		if !strings.Contains(response.Body.String(), metric) {
+			t.Errorf("metrics body is missing %q:\n%s", metric, response.Body.String())
+		}
+	}
+	if strings.Contains(response.Body.String(), "collector detail") {
+		t.Fatal("metrics exposed collector error detail")
+	}
+}
+
+func TestTransitionLogUsesStructuredAllowlistedFields(t *testing.T) {
+	var output bytes.Buffer
+	server, err := New(func() (*status.Report, error) {
+		return apiHealthyReport(), nil
+	}, Options{
+		PollInterval: time.Hour,
+		BootID:       "test-boot",
+		Logger: slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{
+			Level: slog.LevelInfo,
+		})),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.observeAt(time.Unix(1_700_000_000, 0))
+
+	var record map[string]any
+	if err := json.Unmarshal(output.Bytes(), &record); err != nil {
+		t.Fatalf("log is not JSON: %v; output=%s", err, output.String())
+	}
+	if record["event_id"] != "test-boot:1" || record["event_type"] != "snapshot" || record["reason"] != "initial_observation" {
+		t.Fatalf("log record = %#v", record)
+	}
+}
+
+func TestReplaySanitizesCollectorErrors(t *testing.T) {
+	collection := 0
+	server, err := New(func() (*status.Report, error) {
+		collection++
+		if collection == 1 {
+			return apiHealthyReport(), nil
+		}
+		return nil, errors.New("private collector detail")
+	}, Options{
+		PollInterval: time.Hour,
+		BootID:       "test-boot",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.observeAt(time.Unix(1_700_000_000, 0))
+	server.observeAt(time.Unix(1_700_000_001, 0))
+
+	replay, _, unsubscribe, ok := server.subscribe("test-boot:1")
+	if !ok {
+		t.Fatal("subscription rejected")
+	}
+	defer unsubscribe()
+	if len(replay) < 1 || replay[0].Event.Error != "status collection failed" {
+		t.Fatalf("replay = %+v", replay)
 	}
 }
 

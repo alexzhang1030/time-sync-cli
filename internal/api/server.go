@@ -1,11 +1,15 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"strconv"
@@ -21,6 +25,7 @@ const (
 	statusPath    = "/v1/status"
 	readinessPath = "/v1/readiness"
 	eventsPath    = "/v1/events"
+	metricsPath   = "/metrics"
 
 	DefaultHeartbeat       = 15 * time.Second
 	DefaultMaxEventClients = 32
@@ -35,6 +40,7 @@ type Options struct {
 	MaxEventClients int
 	ReplayCapacity  int
 	BootID          string
+	Logger          *slog.Logger
 }
 
 // Server exposes cached, read-only time synchronization state over HTTP.
@@ -51,8 +57,12 @@ type Server struct {
 	bootID    string
 	history   []publishedEvent
 
+	collectionErrors uint64
+	lastTransition   time.Time
+
 	nextSubscriberID uint64
 	subscribers      map[uint64]*eventSubscriber
+	logger           *slog.Logger
 }
 
 // New creates a read-only time synchronization HTTP server.
@@ -89,12 +99,17 @@ func New(collect readiness.Collector, options Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	logger := options.Logger
+	if logger == nil {
+		logger = slog.New(slog.NewJSONHandler(io.Discard, nil))
+	}
 	return &Server{
 		collect:     collect,
 		options:     options,
 		tracker:     tracker,
 		bootID:      bootID,
 		subscribers: make(map[uint64]*eventSubscriber),
+		logger:      logger,
 	}, nil
 }
 
@@ -113,6 +128,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc(statusPath, s.handleStatus)
 	mux.HandleFunc(readinessPath, s.handleReadiness)
 	mux.HandleFunc(eventsPath, s.handleEvents)
+	mux.HandleFunc(metricsPath, s.handleMetrics)
 	return securityHeaders(mux)
 }
 
@@ -142,21 +158,31 @@ func (s *Server) observeAt(observedAt time.Time) {
 func (s *Server) recordObservation(observedAt time.Time, report *status.Report, collectErr error) {
 	snapshot, event := s.tracker.Observe(observedAt, report, collectErr)
 
+	var published *publishedEvent
 	s.mu.Lock()
 	s.latest = snapshot
 	s.observed = true
+	if collectErr != nil {
+		s.collectionErrors++
+	}
 	if event != nil {
 		s.sequence++
 		event.BootID = s.bootID
-		published := publishedEvent{
+		event.Snapshot = publicSnapshot(event.Snapshot)
+		next := publishedEvent{
 			ID:       formatEventID(s.bootID, s.sequence),
 			Sequence: s.sequence,
 			Event:    *event,
 		}
-		s.appendHistoryLocked(published)
-		s.broadcastLocked(published)
+		s.lastTransition = observedAt
+		s.appendHistoryLocked(next)
+		s.broadcastLocked(next)
+		published = &next
 	}
 	s.mu.Unlock()
+	if published != nil {
+		s.logTransition(*published)
+	}
 }
 
 func (s *Server) snapshot() (readiness.Snapshot, bool) {
@@ -192,6 +218,15 @@ func (s *Server) handleReadiness(w http.ResponseWriter, r *http.Request) {
 		code = http.StatusOK
 	}
 	writeJSON(w, code, snapshot)
+}
+
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	if !allowGET(w, r) {
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(s.prometheusMetrics())
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
@@ -354,6 +389,118 @@ func (s *Server) broadcastLocked(event publishedEvent) {
 			close(subscriber.events)
 		}
 	}
+}
+
+func (s *Server) logTransition(event publishedEvent) {
+	s.logger.Info(
+		"time synchronization readiness transition",
+		"event_id", event.ID,
+		"boot_id", event.Event.BootID,
+		"event_type", event.Event.Type,
+		"health", event.Event.Health,
+		"previous_health", event.Event.PreviousHealth,
+		"ready", event.Event.Ready,
+		"reason", event.Event.Reason,
+		"observed_at", event.Event.ObservedAt,
+	)
+}
+
+func (s *Server) prometheusMetrics() []byte {
+	s.mu.RLock()
+	snapshot := s.latest
+	observed := s.observed
+	collectionErrors := s.collectionErrors
+	lastTransition := s.lastTransition
+	eventClients := len(s.subscribers)
+	s.mu.RUnlock()
+
+	health := snapshot.Health
+	if !observed {
+		health = status.HealthUnknown
+	}
+	ready := 0
+	if observed && snapshot.Ready {
+		ready = 1
+	}
+
+	var body bytes.Buffer
+	fmt.Fprintln(&body, "# HELP timesync_ready Whether stable time synchronization readiness is satisfied.")
+	fmt.Fprintln(&body, "# TYPE timesync_ready gauge")
+	fmt.Fprintf(&body, "timesync_ready %d\n", ready)
+	fmt.Fprintln(&body, "# HELP timesync_health_state One-hot representation of overall time synchronization health.")
+	fmt.Fprintln(&body, "# TYPE timesync_health_state gauge")
+	for _, state := range allHealthStates {
+		value := 0
+		if health == state {
+			value = 1
+		}
+		fmt.Fprintf(&body, "timesync_health_state{state=%q} %d\n", state, value)
+	}
+	if source, offset, ok := statusOffsetSeconds(snapshot.Status); ok {
+		fmt.Fprintln(&body, "# HELP timesync_offset_seconds Best available signed clock offset in seconds.")
+		fmt.Fprintln(&body, "# TYPE timesync_offset_seconds gauge")
+		fmt.Fprintf(
+			&body,
+			"timesync_offset_seconds{source=%q} %s\n",
+			source,
+			strconv.FormatFloat(offset, 'g', -1, 64),
+		)
+	}
+	fmt.Fprintln(&body, "# HELP timesync_last_transition_timestamp_seconds Unix timestamp of the last readiness transition.")
+	fmt.Fprintln(&body, "# TYPE timesync_last_transition_timestamp_seconds gauge")
+	transitionTimestamp := float64(0)
+	if !lastTransition.IsZero() {
+		transitionTimestamp = float64(lastTransition.UnixNano()) / float64(time.Second)
+	}
+	fmt.Fprintf(
+		&body,
+		"timesync_last_transition_timestamp_seconds %s\n",
+		strconv.FormatFloat(transitionTimestamp, 'f', -1, 64),
+	)
+	fmt.Fprintln(&body, "# HELP timesync_status_collection_errors_total Total failed status collections.")
+	fmt.Fprintln(&body, "# TYPE timesync_status_collection_errors_total counter")
+	fmt.Fprintf(&body, "timesync_status_collection_errors_total %d\n", collectionErrors)
+	fmt.Fprintln(&body, "# HELP timesync_sse_clients Current connected readiness event clients.")
+	fmt.Fprintln(&body, "# TYPE timesync_sse_clients gauge")
+	fmt.Fprintf(&body, "timesync_sse_clients %d\n", eventClients)
+	return body.Bytes()
+}
+
+var allHealthStates = []status.HealthState{
+	status.HealthHealthy,
+	status.HealthDegraded,
+	status.HealthUnhealthy,
+	status.HealthUnknown,
+	status.HealthDisabled,
+	status.HealthInactive,
+	status.HealthNotApplicable,
+	status.HealthUnmanaged,
+}
+
+func statusOffsetSeconds(report *status.Report) (string, float64, bool) {
+	if report == nil {
+		return "", 0, false
+	}
+	if report.Clock.PHCResidualNS != nil {
+		return "phc_residual", float64(*report.Clock.PHCResidualNS) / float64(time.Second), true
+	}
+	for _, value := range []string{report.PTP.MasterOffset, report.PTP.OffsetFromMaster} {
+		if offset, ok := finiteFloat(value); ok {
+			return "ptp", offset / float64(time.Second), true
+		}
+	}
+	if offset, ok := finiteFloat(report.Chrony.Offset); ok {
+		return "chrony", offset, true
+	}
+	return "", 0, false
+}
+
+func finiteFloat(value string) (float64, bool) {
+	parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+	if err != nil || math.IsInf(parsed, 0) || math.IsNaN(parsed) {
+		return 0, false
+	}
+	return parsed, true
 }
 
 func writeSSE(w http.ResponseWriter, event publishedEvent) error {
