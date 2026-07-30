@@ -3,8 +3,8 @@
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "info": {
     "title": "time-sync-cli integration API",
-    "version": "1.0.0",
-    "description": "Read-only status, stable readiness, transition events, and Prometheus metrics for time synchronization."
+    "version": "1.1.0",
+    "description": "Status, stable readiness, transition events, Prometheus metrics, and an opt-in authenticated control plane for time synchronization."
   },
   "servers": [
     {
@@ -124,10 +124,173 @@
           }
         }
       }
+    },
+    "/v1/control/jobs": {
+      "post": {
+        "operationId": "createTimeSyncControlJob",
+        "summary": "Create a serialized apply or rollback job",
+        "description": "This opt-in endpoint requires a private bearer token. dry_run defaults to true. Execution also requires confirm=true.",
+        "security": [
+          {
+            "ControlBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_.:-]+$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ControlJobRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "A new job was persisted and queued",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlJobEnvelope"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "The idempotency key resolved to the original job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlJobEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/control/jobs/{job_id}": {
+      "get": {
+        "operationId": "getTimeSyncControlJob",
+        "summary": "Read a durable control job",
+        "security": [
+          {
+            "ControlBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^job-[A-Za-z0-9-]+$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Control job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlJob"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
     }
   },
   "components": {
+    "securitySchemes": {
+      "ControlBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Owner-only control token. Use the Unix socket, loopback, or an authenticated TLS proxy."
+      }
+    },
     "responses": {
+      "BadRequest": {
+        "description": "Request validation failed",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/APIError"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Bearer authentication failed",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/APIError"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "The idempotency key belongs to another request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/APIError"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "The control job is unknown",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/APIError"
+            }
+          }
+        }
+      },
       "ServiceUnavailable": {
         "description": "The requested observation is currently unavailable",
         "content": {
@@ -354,6 +517,216 @@
             }
           }
         ]
+      },
+      "ApplyParameters": {
+        "type": "object",
+        "required": [
+          "role",
+          "ptp"
+        ],
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "master",
+              "client"
+            ]
+          },
+          "iface": {
+            "type": "string",
+            "maxLength": 15,
+            "pattern": "^[A-Za-z0-9_.-]+$"
+          },
+          "ntp_pool": {
+            "type": "string",
+            "maxLength": 253
+          },
+          "ntp_serve_cidr": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "source": {
+            "type": "string",
+            "maxLength": 253
+          },
+          "ptp": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ControlJobRequest": {
+        "type": "object",
+        "required": [
+          "operation"
+        ],
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "apply",
+              "rollback"
+            ]
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": true
+          },
+          "confirm": {
+            "type": "boolean",
+            "default": false
+          },
+          "apply": {
+            "$ref": "#/components/schemas/ApplyParameters"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "apply"
+                }
+              },
+              "required": [
+                "operation"
+              ]
+            },
+            "then": {
+              "required": [
+                "apply"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "dry_run": {
+                  "const": false
+                }
+              },
+              "required": [
+                "dry_run"
+              ]
+            },
+            "then": {
+              "properties": {
+                "confirm": {
+                  "const": true
+                }
+              },
+              "required": [
+                "confirm"
+              ]
+            }
+          }
+        ],
+        "additionalProperties": false
+      },
+      "ControlJobResult": {
+        "type": "object",
+        "properties": {
+          "plan": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "rollback_plan": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "conflicts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "validation": {
+            "$ref": "#/components/schemas/StatusReport"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ControlJob": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "id",
+          "operation",
+          "status",
+          "dry_run",
+          "confirmed",
+          "requested_at"
+        ],
+        "properties": {
+          "schema_version": {
+            "type": "string",
+            "const": "1.0"
+          },
+          "id": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "apply",
+              "rollback"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed"
+            ]
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "confirmed": {
+            "type": "boolean"
+          },
+          "apply": {
+            "$ref": "#/components/schemas/ApplyParameters"
+          },
+          "requested_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "completed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "result": {
+            "$ref": "#/components/schemas/ControlJobResult"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ControlJobEnvelope": {
+        "type": "object",
+        "required": [
+          "job",
+          "replayed"
+        ],
+        "properties": {
+          "job": {
+            "$ref": "#/components/schemas/ControlJob"
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       },
       "APIError": {
         "type": "object",

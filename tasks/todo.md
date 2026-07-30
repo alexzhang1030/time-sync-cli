@@ -14,10 +14,10 @@
 - [x] JSON transition logs
 - [x] Go client package and example
 - [x] Python client example
-- [ ] Opt-in bearer-authenticated control plane
-- [ ] Persistent idempotent job records
-- [ ] Serialized apply and rollback execution
-- [ ] Append-only audit log
+- [x] Opt-in bearer-authenticated control plane
+- [x] Persistent idempotent job records
+- [x] Serialized apply and rollback execution
+- [x] Append-only audit log
 - [ ] API, runbook, ADR, security, and release documentation
 - [ ] CODEOWNERS
 - [ ] CI contract and platform gates

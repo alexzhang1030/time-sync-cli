@@ -47,3 +47,38 @@ func TestValidateAPIListenAddressRejectsMalformedInput(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateControlAPIOptions(t *testing.T) {
+	base := apiCommandOptions{
+		listen:        defaultAPIListenAddress,
+		enableControl: true,
+		controlToken:  "/etc/timesync-cli/api.token",
+	}
+	if err := validateControlAPIOptions(base, 0); err != nil {
+		t.Fatalf("loopback control rejected: %v", err)
+	}
+	unix := base
+	unix.unixSocket = "/run/timesync/api.sock"
+	if err := validateControlAPIOptions(unix, 0); err != nil {
+		t.Fatalf("Unix control rejected: %v", err)
+	}
+
+	missingToken := base
+	missingToken.controlToken = ""
+	if err := validateControlAPIOptions(missingToken, 0); err == nil {
+		t.Fatal("missing control token accepted")
+	}
+	if err := validateControlAPIOptions(base, 1000); err == nil {
+		t.Fatal("unprivileged control accepted")
+	}
+	remote := base
+	remote.listen = "0.0.0.0:8080"
+	remote.allowRemote = true
+	if err := validateControlAPIOptions(remote, 0); err == nil {
+		t.Fatal("remote plaintext control listener accepted")
+	}
+	disabled := apiCommandOptions{controlToken: "/etc/timesync-cli/api.token"}
+	if err := validateControlAPIOptions(disabled, 1000); err == nil {
+		t.Fatal("control token without enable flag accepted")
+	}
+}

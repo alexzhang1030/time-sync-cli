@@ -19,8 +19,9 @@ const maxJSONResponseBytes = 4 << 20
 
 // Client calls the time-sync-cli v1 integration API.
 type Client struct {
-	baseURL    string
-	httpClient *http.Client
+	baseURL      string
+	httpClient   *http.Client
+	controlToken string
 }
 
 // New creates a TCP HTTP client for a loopback or proxied API URL.

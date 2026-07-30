@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,6 +42,8 @@ type Options struct {
 	ReplayCapacity  int
 	BootID          string
 	Logger          *slog.Logger
+	Control         ControlService
+	ControlToken    []byte
 }
 
 // Server exposes cached, read-only time synchronization state over HTTP.
@@ -63,6 +66,8 @@ type Server struct {
 	nextSubscriberID uint64
 	subscribers      map[uint64]*eventSubscriber
 	logger           *slog.Logger
+	control          ControlService
+	controlTokenHash [sha256.Size]byte
 }
 
 // New creates a read-only time synchronization HTTP server.
@@ -91,6 +96,12 @@ func New(collect readiness.Collector, options Options) (*Server, error) {
 	if options.ReplayCapacity < 0 {
 		return nil, errors.New("event replay capacity must be greater than zero")
 	}
+	if (options.Control == nil) != (len(options.ControlToken) == 0) {
+		return nil, errors.New("control service and token must be configured together")
+	}
+	if options.Control != nil && len(options.ControlToken) < 32 {
+		return nil, errors.New("control token must contain at least 32 bytes")
+	}
 	bootID, err := resolveBootID(options.BootID)
 	if err != nil {
 		return nil, err
@@ -103,14 +114,19 @@ func New(collect readiness.Collector, options Options) (*Server, error) {
 	if logger == nil {
 		logger = slog.New(slog.NewJSONHandler(io.Discard, nil))
 	}
-	return &Server{
+	server := &Server{
 		collect:     collect,
 		options:     options,
 		tracker:     tracker,
 		bootID:      bootID,
 		subscribers: make(map[uint64]*eventSubscriber),
 		logger:      logger,
-	}, nil
+		control:     options.Control,
+	}
+	if options.Control != nil {
+		server.controlTokenHash = sha256.Sum256(options.ControlToken)
+	}
+	return server, nil
 }
 
 // Start performs an initial observation and keeps the cached state fresh until
@@ -129,6 +145,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc(readinessPath, s.handleReadiness)
 	mux.HandleFunc(eventsPath, s.handleEvents)
 	mux.HandleFunc(metricsPath, s.handleMetrics)
+	if s.control != nil {
+		mux.HandleFunc(controlJobsPath, s.handleControlJobs)
+		mux.HandleFunc(controlJobPathPrefix, s.handleControlJobs)
+	}
 	return securityHeaders(mux)
 }
 

@@ -18,13 +18,27 @@ func TestOpenAPIContractHasVersionedReadSurface(t *testing.T) {
 		t.Fatalf("openapi = %q", got)
 	}
 	paths := objectValue(t, document, "paths")
-	for _, path := range []string{statusPath, readinessPath, eventsPath, "/metrics"} {
+	for _, path := range []string{
+		statusPath,
+		readinessPath,
+		eventsPath,
+		metricsPath,
+		controlJobsPath,
+		controlJobPathPrefix + "{job_id}",
+	} {
 		if _, exists := paths[path]; !exists {
 			t.Errorf("OpenAPI path %q is missing", path)
 		}
 	}
 	schemas := nestedObjectValue(t, document, "components", "schemas")
-	for _, schema := range []string{"StatusReport", "ReadinessSnapshot", "ReadinessEvent", "APIError"} {
+	for _, schema := range []string{
+		"StatusReport",
+		"ReadinessSnapshot",
+		"ReadinessEvent",
+		"ControlJobRequest",
+		"ControlJob",
+		"APIError",
+	} {
 		if _, exists := schemas[schema]; !exists {
 			t.Errorf("OpenAPI schema %q is missing", schema)
 		}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	timesyncapi "github.com/alexzhang1030/time-sync-cli/internal/api"
+	"github.com/alexzhang1030/time-sync-cli/internal/control"
 	"github.com/alexzhang1030/time-sync-cli/internal/readiness"
 	"github.com/alexzhang1030/time-sync-cli/internal/status"
 	"github.com/spf13/cobra"
@@ -32,6 +33,11 @@ type apiCommandOptions struct {
 	heartbeat       time.Duration
 	maxEventClients int
 	replayCapacity  int
+	enableControl   bool
+	controlToken    string
+	controlStateDir string
+	controlQueue    int
+	controlMaxJobs  int
 }
 
 func apiCmd() *cobra.Command {
@@ -42,7 +48,7 @@ func newAPICmd(collect readiness.Collector) *cobra.Command {
 	options := apiCommandOptions{}
 	cmd := &cobra.Command{
 		Use:          "api",
-		Short:        "Serve read-only status, readiness, and transition events over HTTP",
+		Short:        "Serve status, readiness, events, metrics, and optional control jobs over HTTP",
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
@@ -60,21 +66,60 @@ func newAPICmd(collect readiness.Collector) *cobra.Command {
 	cmd.Flags().DurationVar(&options.heartbeat, "event-heartbeat", timesyncapi.DefaultHeartbeat, "SSE keepalive interval")
 	cmd.Flags().IntVar(&options.maxEventClients, "max-event-clients", timesyncapi.DefaultMaxEventClients, "maximum concurrent SSE clients")
 	cmd.Flags().IntVar(&options.replayCapacity, "event-replay-capacity", timesyncapi.DefaultReplayCapacity, "number of readiness transitions retained for reconnects")
+	cmd.Flags().BoolVar(&options.enableControl, "enable-control", false, "enable authenticated apply and rollback jobs")
+	cmd.Flags().StringVar(&options.controlToken, "control-token-file", "", "owner-only bearer token file for control jobs")
+	cmd.Flags().StringVar(&options.controlStateDir, "control-state-dir", control.DefaultStateDirectory, "private directory for control jobs and audit records")
+	cmd.Flags().IntVar(&options.controlQueue, "control-queue-capacity", control.DefaultQueueCapacity, "maximum queued control jobs")
+	cmd.Flags().IntVar(&options.controlMaxJobs, "control-max-jobs", control.DefaultMaxJobs, "maximum retained control jobs")
 	cmd.MarkFlagsMutuallyExclusive("listen", "unix-socket")
 	return cmd
 }
 
 func runAPI(ctx context.Context, cmd *cobra.Command, collect readiness.Collector, options apiCommandOptions) error {
+	if options.unixSocket == "" {
+		if err := validateAPIListenAddress(options.listen, options.allowRemote); err != nil {
+			return err
+		}
+	}
+	if err := validateControlAPIOptions(options, os.Geteuid()); err != nil {
+		return err
+	}
+	logger := slog.New(slog.NewJSONHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{
+		Level: slog.LevelInfo,
+	}))
+	var controller timesyncapi.ControlService
+	var controlToken []byte
+	if options.enableControl {
+		var err error
+		controlToken, err = control.LoadToken(options.controlToken)
+		if err != nil {
+			return fmt.Errorf("load control token: %w", err)
+		}
+		controlService, err := control.New(control.Options{
+			StateDirectory: options.controlStateDir,
+			QueueCapacity:  options.controlQueue,
+			MaxJobs:        options.controlMaxJobs,
+			Logger:         logger,
+		})
+		if err != nil {
+			return fmt.Errorf("configure control job service: %w", err)
+		}
+		controlService.Start(ctx)
+		controller = controlService
+	}
 	apiServer, err := timesyncapi.New(collect, timesyncapi.Options{
 		PollInterval:    options.interval,
 		StableFor:       options.stableFor,
 		Heartbeat:       options.heartbeat,
 		MaxEventClients: options.maxEventClients,
 		ReplayCapacity:  options.replayCapacity,
-		Logger: slog.New(slog.NewJSONHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{
-			Level: slog.LevelInfo,
-		})),
+		Logger:          logger,
+		Control:         controller,
+		ControlToken:    controlToken,
 	})
+	for index := range controlToken {
+		controlToken[index] = 0
+	}
 	if err != nil {
 		return fmt.Errorf("configure time synchronization API: %w", err)
 	}
@@ -104,6 +149,9 @@ func runAPI(ctx context.Context, cmd *cobra.Command, collect readiness.Collector
 		"Time synchronization API listening on %s (status=/v1/status readiness=/v1/readiness events=/v1/events metrics=/metrics)\n",
 		endpoint,
 	)
+	if options.enableControl {
+		fmt.Fprintln(cmd.OutOrStdout(), "Authenticated control jobs enabled at /v1/control/jobs")
+	}
 
 	serveResult := make(chan error, 1)
 	go func() {
@@ -130,6 +178,32 @@ func runAPI(ctx context.Context, cmd *cobra.Command, collect readiness.Collector
 		}
 		return nil
 	}
+}
+
+func validateControlAPIOptions(options apiCommandOptions, effectiveUID int) error {
+	if !options.enableControl {
+		if strings.TrimSpace(options.controlToken) != "" {
+			return errors.New("--control-token-file requires --enable-control")
+		}
+		return nil
+	}
+	if effectiveUID != 0 {
+		return errors.New("the API control plane requires root")
+	}
+	if strings.TrimSpace(options.controlToken) == "" {
+		return errors.New("--control-token-file is required with --enable-control")
+	}
+	if strings.TrimSpace(options.unixSocket) != "" {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(options.listen))
+	if err != nil {
+		return fmt.Errorf("invalid API listen address %q: %w", options.listen, err)
+	}
+	if !apiHostIsLoopback(host) {
+		return errors.New("the API control plane requires a Unix socket or loopback TCP listener; place remote access behind an authenticated TLS proxy")
+	}
+	return nil
 }
 
 func validateAPIListenAddress(address string, allowRemote bool) error {
