@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+## [1.4.0] - 2026-07-30
+
 ### Added
 
 - Stable `timesync wait-ready` command for scripts and systemd gates.
