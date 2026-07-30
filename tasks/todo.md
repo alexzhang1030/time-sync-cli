@@ -18,8 +18,8 @@
 - [x] Persistent idempotent job records
 - [x] Serialized apply and rollback execution
 - [x] Append-only audit log
-- [ ] API, runbook, ADR, security, and release documentation
-- [ ] CODEOWNERS
-- [ ] CI contract and platform gates
-- [ ] Full local verification
+- [x] API, runbook, ADR, security, and release documentation
+- [x] CODEOWNERS
+- [x] CI contract and platform gates
+- [x] Full local verification (2026-07-30: unit, race, vet, format, contracts, clients, Unix socket, API smoke, linux/amd64, linux/arm64, deb, rpm)
 - [ ] Live target acceptance record

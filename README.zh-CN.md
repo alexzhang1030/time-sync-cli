@@ -11,7 +11,7 @@
 | `timesync doctor` | 检测 OS、systemd、依赖二进制、网卡、PTP 硬件时间戳 |
 | `timesync status` | 角色感知健康仪表板、纯文本或 JSON 输出 |
 | `timesync wait-ready` | 等待整体同步健康状态稳定 |
-| `timesync api` | 提供只读状态、就绪查询与 SSE 状态转换事件 |
+| `timesync api` | 提供状态、就绪、SSE 事件、指标与可选控制作业 |
 | `timesync apply auto\|master\|client` | 应用 NTP/PTP 角色配置，支持 `--dry-run` 和备份 |
 | `timesync repair-clock` | 系统时间回到 epoch 后，用 RTC 恢复系统时钟和 PHC |
 | `timesync publish-gm-time-properties` | 在 PTP master 上对齐 PHC 并发布有效 GM UTC 偏移 |
@@ -42,21 +42,21 @@
 
 ```bash
 # auto（安全默认）
-sudo timesync apply auto --iface eth0 --ntp-pool pool.ntp.org
+sudo timesync apply auto --iface <auto-iface> --ntp-pool pool.ntp.org
 
 # NTP master
-sudo timesync apply master --iface eth0 \
-  --ntp-pool cn.pool.ntp.org --ntp-serve-cidr 192.168.0.0/24
+sudo timesync apply master --iface <master-iface> \
+  --ntp-pool cn.pool.ntp.org --ntp-serve-cidr <ptp-cidr>
 
 # PTP Grandmaster
-sudo timesync apply master --iface eth0 --ptp \
-  --ntp-pool cn.pool.ntp.org --ntp-serve-cidr 192.168.0.0/24
+sudo timesync apply master --iface <master-iface> --ptp \
+  --ntp-pool cn.pool.ntp.org --ntp-serve-cidr <ptp-cidr>
 
 # PTP Slave
-sudo timesync apply client --iface eth0 --source 192.168.1.1 --ptp
+sudo timesync apply client --iface <slave-a-iface> --source <master-ip> --ptp
 
 # 预览变更，不实际执行
-timesync apply master --dry-run --iface eth0 --ptp
+timesync apply master --dry-run --iface <master-iface> --ptp
 ```
 
 先确认 PTP 硬件支持：
@@ -128,29 +128,40 @@ WantedBy=multi-user.target
 
 ### 调用 HTTP 接口
 
-启动只读服务：
+发行版软件包包含通过 Unix socket 提供服务的加固 observer：
+
+```bash
+sudo systemctl enable --now timesync-api.service
+curl --unix-socket /run/timesync/api.sock \
+  http://localhost/v1/status
+curl --unix-socket /run/timesync/api.sock \
+  --include http://localhost/v1/readiness
+curl --unix-socket /run/timesync/api.sock \
+  --no-buffer http://localhost/v1/events
+curl --unix-socket /run/timesync/api.sock \
+  http://localhost/metrics
+```
+
+| 接口 | 契约 |
+|------|------|
+| `GET /v1/status` | 状态可用时返回 HTTP `200`；状态采集待完成或失败时返回 HTTP `503` |
+| `GET /v1/readiness` | 就绪时返回 HTTP `200`；收敛中、降级、失锁、`unmanaged` 或状态不可用时返回 HTTP `503` |
+| `GET /v1/events` | Server-Sent Events：`snapshot`、`ready`、`lost` 与游标重放 |
+| `GET /metrics` | Prometheus 文本指标 |
+
+就绪快照与事件封装使用 `1.1` schema，嵌套状态报告使用 `1.2`
+schema。事件 ID 格式为 `<boot_id>:<sequence>`。客户端重连时通过
+`Last-Event-ID` 获取保留的状态转换与当前快照。服务默认每秒采集一次状态，
+所有调用方共享缓存结果，每 15 秒发送 SSE keepalive，并允许 32 个并发事件
+客户端。
+
+开发环境可启动回环监听：
 
 ```bash
 sudo timesync api --listen 127.0.0.1:8080
 ```
 
-其他进程通过以下方式调用：
-
-```bash
-curl -sS http://127.0.0.1:8080/v1/status
-curl -i http://127.0.0.1:8080/v1/readiness
-curl -N http://127.0.0.1:8080/v1/events
-```
-
-| 接口 | 契约 |
-|------|------|
-| `GET /v1/status` | HTTP `200`，响应体为 `timesync status` JSON 报告 |
-| `GET /v1/readiness` | 就绪时返回 HTTP `200`；收敛中、降级、失锁、`unmanaged` 或状态不可用时返回 HTTP `503` |
-| `GET /v1/events` | Server-Sent Events：初始 `snapshot`，随后发布 `ready` 与 `lost` 状态转换 |
-
-就绪事件封装使用 `1.0` schema；嵌套状态报告保留自身 schema 版本。服务默认每秒采集一次状态，所有调用方共享缓存结果，每 15 秒发送 SSE keepalive，并允许 32 个并发事件客户端。慢速 SSE 流会关闭；`EventSource` 一秒后重连并获取最新 `snapshot`。
-
-默认回环监听将访问范围限定在本机。跨主机调用可通过 SSH 端口转发复用 SSH 认证：
+跨主机调用可通过 SSH 端口转发复用 SSH 认证：
 
 ```bash
 ssh -L 8080:127.0.0.1:8080 <host>
@@ -164,6 +175,10 @@ sudo timesync api --listen 0.0.0.0:8080 --allow-remote
 ```
 
 网络监听前端应配置带认证的 TLS 代理或同等级保护链路。
+
+显式启用的控制面提供带 Bearer 认证的持久化 apply 和 rollback 作业。
+请求默认执行 dry-run；实际执行还需要确认字段与唯一幂等键。完整调用方式见
+[API 指南](docs/api.md)与[运维手册](docs/runbook.md)。
 
 ## 从 epoch 时钟回退中恢复
 
@@ -222,7 +237,8 @@ PTP Master 还会额外等待 PHC 对齐并发布 GM 时间属性。
 timesync doctor
 timesync status [--output auto|fancy|plain|json]
 sudo timesync wait-ready [--timeout 2m] [--stable-for 5s] [--output plain|json]
-sudo timesync api [--listen 127.0.0.1:8080] [--allow-remote]
+sudo timesync api [--listen 127.0.0.1:8080 | --unix-socket PATH] [--allow-remote]
+sudo timesync api --unix-socket PATH --enable-control --control-token-file PATH
 timesync apply auto [--iface eth0] [--ntp-pool pool.ntp.org] [--ptp] [--dry-run] [--yes]
 timesync apply master --iface eth0 [--ptp] [--ntp-serve-cidr CIDR] [--dry-run] [--yes]
 timesync apply client --iface eth0 --source <host> [--ptp] [--dry-run] [--yes]
@@ -278,8 +294,19 @@ sudo install -m 0755 timesync /usr/bin/timesync
 
 ```bash
 go test ./...
+go test -race ./internal/api ./internal/control ./internal/readiness ./internal/cmd ./pkg/timesyncclient
+go vet ./...
 go build -o timesync ./cmd/timesync
 ```
+
+集成资料：
+
+- [API 指南](docs/api.md)
+- [运维手册](docs/runbook.md)
+- [安全模型](docs/security.md)
+- [OpenAPI 契约](api/openapi.json)
+- [AsyncAPI 事件契约](api/asyncapi.json)
+- [发布清单](docs/release-checklist.md)
 
 ## 许可证
 

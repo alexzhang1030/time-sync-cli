@@ -11,7 +11,7 @@ Linux CLI/TUI for managing NTP and PTP time synchronization on robots, industria
 | `timesync doctor` | Detect OS, systemd, binaries, interfaces, PTP hardware timestamping |
 | `timesync status` | Role-aware health dashboard, plain text, or JSON |
 | `timesync wait-ready` | Wait for stable overall synchronization health |
-| `timesync api` | Serve read-only status, readiness, and SSE transition events |
+| `timesync api` | Serve status, readiness, SSE events, metrics, and optional control jobs |
 | `timesync apply auto\|master\|client` | Apply NTP/PTP role configs with `--dry-run` and backups |
 | `timesync repair-clock` | Recover system time and PHC from RTC after an epoch reset |
 | `timesync publish-gm-time-properties` | Align PHC and publish valid GM UTC offset on a PTP master |
@@ -42,21 +42,21 @@ Pre-built binaries and `.deb`/`.rpm` packages are on [GitHub Releases](https://g
 
 ```bash
 # Auto (safe default)
-sudo timesync apply auto --iface eth0 --ntp-pool pool.ntp.org
+sudo timesync apply auto --iface <auto-iface> --ntp-pool pool.ntp.org
 
 # NTP master
-sudo timesync apply master --iface eth0 \
-  --ntp-pool cn.pool.ntp.org --ntp-serve-cidr 192.168.0.0/24
+sudo timesync apply master --iface <master-iface> \
+  --ntp-pool cn.pool.ntp.org --ntp-serve-cidr <ptp-cidr>
 
 # PTP grandmaster
-sudo timesync apply master --iface eth0 --ptp \
-  --ntp-pool cn.pool.ntp.org --ntp-serve-cidr 192.168.0.0/24
+sudo timesync apply master --iface <master-iface> --ptp \
+  --ntp-pool cn.pool.ntp.org --ntp-serve-cidr <ptp-cidr>
 
 # PTP slave
-sudo timesync apply client --iface eth0 --source 192.168.1.1 --ptp
+sudo timesync apply client --iface <slave-a-iface> --source <master-ip> --ptp
 
 # Preview any apply without changing the system
-timesync apply master --dry-run --iface eth0 --ptp
+timesync apply master --dry-run --iface <master-iface> --ptp
 ```
 
 Verify PTP hardware support first:
@@ -128,29 +128,42 @@ WantedBy=multi-user.target
 
 ### Call the HTTP interface
 
-Start the read-only server:
+The distribution package includes a hardened observer service on a Unix
+socket:
+
+```bash
+sudo systemctl enable --now timesync-api.service
+curl --unix-socket /run/timesync/api.sock \
+  http://localhost/v1/status
+curl --unix-socket /run/timesync/api.sock \
+  --include http://localhost/v1/readiness
+curl --unix-socket /run/timesync/api.sock \
+  --no-buffer http://localhost/v1/events
+curl --unix-socket /run/timesync/api.sock \
+  http://localhost/metrics
+```
+
+| Endpoint | Contract |
+|----------|----------|
+| `GET /v1/status` | HTTP `200` with the cached status report; HTTP `503` while status is unavailable |
+| `GET /v1/readiness` | HTTP `200` when ready; HTTP `503` while converging, degraded, lost, `unmanaged`, or unavailable |
+| `GET /v1/events` | Server-Sent Events with `snapshot`, `ready`, and `lost` plus cursor replay |
+| `GET /metrics` | Prometheus text exposition |
+
+The readiness and event envelope uses schema `1.1`; the nested status report
+uses schema `1.2`. Event IDs use `<boot_id>:<sequence>`. Reconnecting clients
+send `Last-Event-ID` to receive retained transitions and a current snapshot.
+The server polls once per second, shares one cached observation across clients,
+sends SSE keepalives every 15 seconds, and accepts up to 32 event clients by
+default.
+
+For development, start a loopback listener:
 
 ```bash
 sudo timesync api --listen 127.0.0.1:8080
 ```
 
-Query it from another process:
-
-```bash
-curl -sS http://127.0.0.1:8080/v1/status
-curl -i http://127.0.0.1:8080/v1/readiness
-curl -N http://127.0.0.1:8080/v1/events
-```
-
-| Endpoint | Contract |
-|----------|----------|
-| `GET /v1/status` | HTTP `200` with the `timesync status` JSON report |
-| `GET /v1/readiness` | HTTP `200` when ready; HTTP `503` while converging, degraded, lost, `unmanaged`, or unavailable |
-| `GET /v1/events` | Server-Sent Events: initial `snapshot`, then `ready` and `lost` transitions |
-
-The readiness envelope uses schema `1.0`; the nested status report keeps its own schema version. The server polls once per second, shares one cached observation across clients, sends SSE keepalives every 15 seconds, and accepts up to 32 event clients by default. A slow SSE stream closes; `EventSource` reconnects after one second and receives a fresh `snapshot`.
-
-The default loopback listener keeps access local. SSH forwarding reuses SSH authentication for cross-host calls:
+SSH forwarding reuses SSH authentication for cross-host calls:
 
 ```bash
 ssh -L 8080:127.0.0.1:8080 <host>
@@ -164,6 +177,11 @@ sudo timesync api --listen 0.0.0.0:8080 --allow-remote
 ```
 
 Place an authenticated TLS proxy or an equivalent protected network path in front of a network listener.
+
+The opt-in control plane exposes durable, bearer-authenticated apply and
+rollback jobs. Dry-run is the request default; execution also requires explicit
+confirmation and a unique idempotency key. See the [API guide](docs/api.md) and
+[operations runbook](docs/runbook.md).
 
 ## Recover from an epoch clock reset
 
@@ -222,7 +240,8 @@ Generated files:
 timesync doctor
 timesync status [--output auto|fancy|plain|json]
 sudo timesync wait-ready [--timeout 2m] [--stable-for 5s] [--output plain|json]
-sudo timesync api [--listen 127.0.0.1:8080] [--allow-remote]
+sudo timesync api [--listen 127.0.0.1:8080 | --unix-socket PATH] [--allow-remote]
+sudo timesync api --unix-socket PATH --enable-control --control-token-file PATH
 timesync apply auto [--iface eth0] [--ntp-pool pool.ntp.org] [--ptp] [--dry-run] [--yes]
 timesync apply master --iface eth0 [--ptp] [--ntp-serve-cidr CIDR] [--dry-run] [--yes]
 timesync apply client --iface eth0 --source <host> [--ptp] [--dry-run] [--yes]
@@ -278,8 +297,19 @@ sudo install -m 0755 timesync /usr/bin/timesync
 
 ```bash
 go test ./...
+go test -race ./internal/api ./internal/control ./internal/readiness ./internal/cmd ./pkg/timesyncclient
+go vet ./...
 go build -o timesync ./cmd/timesync
 ```
+
+Integration references:
+
+- [API guide](docs/api.md)
+- [Operations runbook](docs/runbook.md)
+- [Security model](docs/security.md)
+- [OpenAPI contract](api/openapi.json)
+- [AsyncAPI event contract](api/asyncapi.json)
+- [Release checklist](docs/release-checklist.md)
 
 ## License
 

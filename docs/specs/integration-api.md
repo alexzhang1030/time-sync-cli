@@ -45,7 +45,8 @@ Each SSE event carries:
 - `reason`
 - the readiness snapshot
 
-Event IDs use `<boot_id>:<sequence>`. A new connection receives a snapshot.
+Event IDs use `<boot_id>:<sequence>`, where the boot component is unique to one
+API process lifetime. A new connection receives a snapshot.
 A reconnect with `Last-Event-ID` receives retained transitions after that ID.
 An unavailable replay range receives a current snapshot with
 `reason=replay_reset`. The server retains a bounded event ring and limits
@@ -85,7 +86,7 @@ collector errors stay outside logs and HTTP responses.
 Control endpoints are registered when all of these conditions hold:
 
 - `--enable-control`
-- `--auth-token-file <path>`
+- `--control-token-file <path>`
 - a token file with owner-only permissions
 
 Endpoints:
@@ -122,7 +123,7 @@ Primary threats and controls:
 | Remote status disclosure | Unix socket package default; explicit remote flag; TLS gateway guidance |
 | Unauthorized clock reconfiguration | opt-in control plane; bearer authentication; owner-only token |
 | Replay or duplicate mutation | required idempotency key; persistent job mapping |
-| Concurrent clock writers | single serialized job worker; existing role-aware planner |
+| Concurrent configuration writers | serialized job worker; cross-process apply/rollback/uninstall lock |
 | Accidental mutation | dry-run default; explicit confirmation; plan stored with job |
 | Request resource exhaustion | body/header limits; SSE client cap; bounded replay ring |
 | Secret leakage | constant-time token comparison; sanitized errors; structured log field allowlist |
