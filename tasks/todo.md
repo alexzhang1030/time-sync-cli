@@ -1,0 +1,25 @@
+# Integration API task list
+
+- [x] Stable `wait-ready` CLI
+- [x] Cached read-only HTTP status/readiness/SSE API
+- [ ] OpenAPI 3.1 contract
+- [ ] AsyncAPI 3.0 SSE contract
+- [ ] Boot-scoped event IDs and bounded `Last-Event-ID` replay
+- [ ] Event reason and previous-health fields
+- [ ] Golden contract fixtures
+- [ ] Unix socket listener and permissions
+- [ ] Hardened `timesync-api.service`
+- [ ] Package systemd and sysusers assets
+- [ ] Prometheus metrics
+- [ ] JSON transition logs
+- [ ] Go client package and example
+- [ ] Python client example
+- [ ] Opt-in bearer-authenticated control plane
+- [ ] Persistent idempotent job records
+- [ ] Serialized apply and rollback execution
+- [ ] Append-only audit log
+- [ ] API, runbook, ADR, security, and release documentation
+- [ ] CODEOWNERS
+- [ ] CI contract and platform gates
+- [ ] Full local verification
+- [ ] Live target acceptance record
