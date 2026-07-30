@@ -134,7 +134,7 @@ func TestControlEndpointRejectsOversizedBody(t *testing.T) {
 	server := controlTestServer(t, &fakeControlService{})
 	body := `{"operation":"rollback","padding":"` + strings.Repeat("a", maxControlRequestBody) + `"}`
 	response := performControlRequest(server.Handler(), http.MethodPost, controlJobsPath, body, "oversize-0001")
-	if response.Code != http.StatusBadRequest {
+	if response.Code != http.StatusRequestEntityTooLarge || !strings.Contains(response.Body.String(), "REQUEST_TOO_LARGE") {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -47,6 +48,9 @@ func openUnixAPIListener(ctx context.Context, path, rawMode, groupName string) (
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, func() {}, fmt.Errorf("create Unix socket directory: %w", err)
+	}
+	if err := validateUnixSocketDirectory(filepath.Dir(path)); err != nil {
+		return nil, func() {}, err
 	}
 	if err := removeStaleUnixSocket(path); err != nil {
 		return nil, func() {}, err
@@ -117,10 +121,20 @@ func removeStaleUnixSocket(path string) error {
 	if info.Mode()&os.ModeSocket == 0 {
 		return fmt.Errorf("Unix socket path %s already exists as a non-socket file", path)
 	}
+	if !ownedByEffectiveUser(info) {
+		return fmt.Errorf("Unix socket path %s must be owned by the API process user", path)
+	}
 	connection, dialErr := net.DialTimeout("unix", path, 100*time.Millisecond)
 	if dialErr == nil {
 		_ = connection.Close()
 		return fmt.Errorf("Unix socket path %s is already serving connections", path)
+	}
+	current, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("reinspect stale Unix socket %s: %w", path, err)
+	}
+	if current.Mode()&os.ModeSocket == 0 || !os.SameFile(info, current) {
+		return fmt.Errorf("Unix socket path %s changed during stale-socket inspection", path)
 	}
 	if err := os.Remove(path); err != nil {
 		return fmt.Errorf("remove stale Unix socket %s: %w", path, err)
@@ -128,8 +142,31 @@ func removeStaleUnixSocket(path string) error {
 	return nil
 }
 
+func validateUnixSocketDirectory(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("inspect Unix socket directory: %w", err)
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("Unix socket directory %s must be a directory", path)
+	}
+	if !ownedByEffectiveUser(info) {
+		return fmt.Errorf("Unix socket directory %s must be owned by the API process user", path)
+	}
+	mode := info.Mode().Perm()
+	if mode&0o022 != 0 || mode&0o300 != 0o300 {
+		return fmt.Errorf("Unix socket directory %s requires owner write/execute access and protected group/world write access", path)
+	}
+	return nil
+}
+
+func ownedByEffectiveUser(info os.FileInfo) bool {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return ok && int(stat.Uid) == os.Geteuid()
+}
+
 func removeUnixSocketIfSame(path string, expected os.FileInfo) {
-	current, err := os.Stat(path)
+	current, err := os.Lstat(path)
 	if err == nil && os.SameFile(expected, current) {
 		_ = os.Remove(path)
 	}

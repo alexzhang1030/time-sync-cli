@@ -52,6 +52,7 @@ type Service struct {
 	now         func() time.Time
 	generateID  func() (string, error)
 	startOnce   sync.Once
+	workerWG    sync.WaitGroup
 }
 
 // New creates a control service and marks interrupted jobs for operator review.
@@ -108,8 +109,17 @@ func New(options Options) (*Service, error) {
 // Start runs one serialized worker until the context ends.
 func (s *Service) Start(ctx context.Context) {
 	s.startOnce.Do(func() {
-		go s.worker(ctx)
+		s.workerWG.Add(1)
+		go func() {
+			defer s.workerWG.Done()
+			s.worker(ctx)
+		}()
 	})
+}
+
+// Wait blocks until the serialized worker exits.
+func (s *Service) Wait() {
+	s.workerWG.Wait()
 }
 
 // Create persists and queues a validated job. replayed is true when the
@@ -144,13 +154,15 @@ func (s *Service) Create(ctx context.Context, idempotencyKey string, request Req
 	if len(s.queue) >= cap(s.queue) {
 		return Job{}, false, ErrQueueFull
 	}
-	s.pruneCompletedLocked()
+	pruned := s.pruneCompletedLocked()
 	if len(s.records) >= s.maxJobs {
+		s.restorePrunedLocked(pruned)
 		return Job{}, false, ErrJobCapacity
 	}
 
 	jobID, err := s.generateUniqueIDLocked()
 	if err != nil {
+		s.restorePrunedLocked(pruned)
 		return Job{}, false, err
 	}
 	now := s.now().UTC()
@@ -174,6 +186,7 @@ func (s *Service) Create(ctx context.Context, idempotencyKey string, request Req
 	if err := s.store.save(s.records); err != nil {
 		delete(s.records, jobID)
 		delete(s.idempotency, idempotencyHash)
+		s.restorePrunedLocked(pruned)
 		return Job{}, false, err
 	}
 	if err := s.auditLocked(record); err != nil {
@@ -299,8 +312,8 @@ func (s *Service) rebuildIndexAndFailInterrupted() error {
 	changed := false
 	var interrupted []storedRecord
 	for id, record := range s.records {
-		if record.Job.ID != id || record.IdempotencyHash == "" || record.RequestHash == "" {
-			return fmt.Errorf("control job store contains an invalid record %q", id)
+		if err := validateStoredRecord(id, record); err != nil {
+			return err
 		}
 		if existing, duplicate := s.idempotency[record.IdempotencyHash]; duplicate && existing != id {
 			return errors.New("control job store contains duplicate idempotency hashes")
@@ -330,9 +343,67 @@ func (s *Service) rebuildIndexAndFailInterrupted() error {
 	return nil
 }
 
-func (s *Service) pruneCompletedLocked() {
+func validateStoredRecord(id string, record storedRecord) error {
+	if record.Job.ID != id || record.Job.SchemaVersion != SchemaVersion {
+		return fmt.Errorf("control job store contains an invalid record %q", id)
+	}
+	switch record.Job.Status {
+	case JobQueued, JobRunning, JobSucceeded, JobFailed:
+	default:
+		return fmt.Errorf("control job store contains invalid status %q for %s", record.Job.Status, id)
+	}
+	normalized := normalizeRequest(record.Request)
+	if err := ValidateRequest(normalized); err != nil {
+		return fmt.Errorf("control job store contains invalid request for %s: %w", id, err)
+	}
+	requestHash, err := hashRequest(normalized)
+	if err != nil {
+		return err
+	}
+	if requestHash != record.RequestHash ||
+		!validStoredHash(record.IdempotencyHash) ||
+		record.Job.Operation != normalized.Operation ||
+		record.Job.DryRun != normalized.EffectiveDryRun() ||
+		record.Job.Confirmed != normalized.Confirm ||
+		!sameApplyParameters(record.Job.Apply, normalized.Apply) ||
+		record.Job.RequestedAt.IsZero() {
+		return fmt.Errorf("control job store contains inconsistent data for %s", id)
+	}
+	switch record.Job.Status {
+	case JobQueued:
+		if record.Job.StartedAt != nil || record.Job.CompletedAt != nil {
+			return fmt.Errorf("control job store contains invalid queued lifecycle for %s", id)
+		}
+	case JobRunning:
+		if record.Job.StartedAt == nil || record.Job.CompletedAt != nil {
+			return fmt.Errorf("control job store contains invalid running lifecycle for %s", id)
+		}
+	case JobSucceeded, JobFailed:
+		if record.Job.CompletedAt == nil {
+			return fmt.Errorf("control job store contains incomplete terminal lifecycle for %s", id)
+		}
+	}
+	return nil
+}
+
+func sameApplyParameters(first, second *ApplyParameters) bool {
+	if first == nil || second == nil {
+		return first == nil && second == nil
+	}
+	return *first == *second
+}
+
+func validStoredHash(value string) bool {
+	if len(value) != sha256.Size*2 {
+		return false
+	}
+	decoded, err := hex.DecodeString(value)
+	return err == nil && len(decoded) == sha256.Size
+}
+
+func (s *Service) pruneCompletedLocked() []storedRecord {
 	if len(s.records) < s.maxJobs {
-		return
+		return nil
 	}
 	type candidate struct {
 		id          string
@@ -347,13 +418,23 @@ func (s *Service) pruneCompletedLocked() {
 	sort.Slice(completed, func(i, j int) bool {
 		return completed[i].requestedAt.Before(completed[j].requestedAt)
 	})
+	pruned := make([]storedRecord, 0, len(completed))
 	for _, candidate := range completed {
 		if len(s.records) < s.maxJobs {
 			break
 		}
 		record := s.records[candidate.id]
+		pruned = append(pruned, record)
 		delete(s.idempotency, record.IdempotencyHash)
 		delete(s.records, candidate.id)
+	}
+	return pruned
+}
+
+func (s *Service) restorePrunedLocked(records []storedRecord) {
+	for _, record := range records {
+		s.records[record.Job.ID] = record
+		s.idempotency[record.IdempotencyHash] = record.Job.ID
 	}
 }
 

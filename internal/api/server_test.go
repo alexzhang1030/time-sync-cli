@@ -459,6 +459,37 @@ func TestNewValidatesObservationOptions(t *testing.T) {
 	}
 }
 
+func TestNewDoesNotRetainRawControlToken(t *testing.T) {
+	server, err := New(
+		func() (*status.Report, error) { return apiHealthyReport(), nil },
+		Options{
+			PollInterval: time.Second,
+			Control:      &fakeControlService{},
+			ControlToken: []byte(testControlToken),
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if server.options.ControlToken != nil {
+		t.Fatal("server options retained the raw control token")
+	}
+}
+
+func TestResolveBootIDIsUniquePerServerProcess(t *testing.T) {
+	first, err := resolveBootID("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := resolveBootID("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second || !validBootID(first) || !validBootID(second) {
+		t.Fatalf("boot IDs = %q, %q", first, second)
+	}
+}
+
 func startTestServer(t *testing.T, collector func() (*status.Report, error), stableFor time.Duration) *Server {
 	t.Helper()
 	server, err := New(collector, Options{

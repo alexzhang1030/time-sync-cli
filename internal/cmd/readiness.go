@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/alexzhang1030/time-sync-cli/internal/readiness"
@@ -49,7 +52,8 @@ func runWaitReady(cmd *cobra.Command, collect readiness.Collector, options waitR
 		return fmt.Errorf("invalid --output %q: choose plain or json", options.output)
 	}
 
-	ctx := cmd.Context()
+	ctx, stopSignals := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
 	cancel := func() {}
 	if options.timeout > 0 {
 		ctx, cancel = context.WithTimeout(ctx, options.timeout)
@@ -60,17 +64,20 @@ func runWaitReady(cmd *cobra.Command, collect readiness.Collector, options waitR
 		Interval:  options.interval,
 		StableFor: options.stableFor,
 	})
-	if err != nil {
-		return fmt.Errorf("time synchronization readiness wait failed: %w", err)
-	}
-
-	if output == "json" {
+	if output == "json" && (err == nil || snapshot.SchemaVersion != "") {
 		data, err := json.MarshalIndent(snapshot, "", "  ")
 		if err != nil {
 			return fmt.Errorf("encode readiness JSON: %w", err)
 		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s\n", data)
-		return err
+		if _, writeErr := fmt.Fprintf(cmd.OutOrStdout(), "%s\n", data); writeErr != nil {
+			return writeErr
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("time synchronization readiness wait failed: %w", err)
+	}
+	if output == "json" {
+		return nil
 	}
 
 	_, err = fmt.Fprintf(

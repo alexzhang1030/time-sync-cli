@@ -26,7 +26,7 @@ type Client struct {
 
 // New creates a TCP HTTP client for a loopback or proxied API URL.
 func New(baseURL string) (*Client, error) {
-	return NewWithHTTPClient(baseURL, &http.Client{})
+	return NewWithHTTPClient(baseURL, &http.Client{CheckRedirect: rejectRedirect})
 }
 
 // NewWithHTTPClient creates a client using a caller-provided HTTP stack.
@@ -53,7 +53,7 @@ func NewUnix(socketPath string) (*Client, error) {
 	}
 	return &Client{
 		baseURL:    "http://localhost",
-		httpClient: &http.Client{Transport: transport},
+		httpClient: &http.Client{Transport: transport, CheckRedirect: rejectRedirect},
 	}, nil
 }
 
@@ -157,6 +157,10 @@ func normalizeBaseURL(value string) (string, error) {
 		return "", errors.New("API base URL accepts a host and optional path prefix")
 	}
 	return strings.TrimRight(parsed.String(), "/"), nil
+}
+
+func rejectRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
 }
 
 func readLimited(reader io.Reader) ([]byte, error) {

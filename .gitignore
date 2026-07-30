@@ -2,4 +2,6 @@
 /dist/
 /.tmp/
 *.exe
+__pycache__/
+*.py[cod]
 .synara/

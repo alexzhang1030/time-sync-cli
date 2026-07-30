@@ -11,6 +11,8 @@ import sys
 from collections.abc import Iterator
 from urllib.parse import urlsplit
 
+MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+
 
 class UnixHTTPConnection(http.client.HTTPConnection):
     def __init__(self, socket_path: str) -> None:
@@ -33,8 +35,8 @@ class TimeSyncClient:
         try:
             connection.request("GET", self._path("/v1/readiness"), headers={"Accept": "application/json"})
             response = connection.getresponse()
-            body = response.read(4 * 1024 * 1024 + 1)
-            if len(body) > 4 * 1024 * 1024:
+            body = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(body) > MAX_RESPONSE_BYTES:
                 raise RuntimeError("readiness response exceeds 4 MiB")
             payload = json.loads(body)
             if response.status in (200, 503) and "schema_version" in payload:
@@ -55,10 +57,13 @@ class TimeSyncClient:
             connection.close()
             raise RuntimeError(f"HTTP {response.status}: {payload}")
         try:
-            event_id = ""
+            event_id = last_event_id
             event_name = ""
             data: list[str] = []
-            while line := response.fp.readline():
+            data_bytes = 0
+            while line := response.fp.readline(MAX_RESPONSE_BYTES + 1):
+                if len(line) > MAX_RESPONSE_BYTES:
+                    raise RuntimeError("SSE line exceeds 4 MiB")
                 text = line.decode("utf-8").rstrip("\r\n")
                 if text == "":
                     if data:
@@ -67,7 +72,7 @@ class TimeSyncClient:
                         if event_name and payload_type != event_name:
                             raise RuntimeError("SSE event name differs from payload type")
                         yield event_id, payload
-                    event_id, event_name, data = "", "", []
+                    event_name, data, data_bytes = "", [], 0
                     continue
                 if text.startswith(":"):
                     continue
@@ -75,10 +80,14 @@ class TimeSyncClient:
                 if separator and value.startswith(" "):
                     value = value[1:]
                 if field == "id":
-                    event_id = value
+                    if "\x00" not in value:
+                        event_id = value
                 elif field == "event":
                     event_name = value
                 elif field == "data":
+                    data_bytes += len(value.encode("utf-8"))
+                    if data_bytes > MAX_RESPONSE_BYTES:
+                        raise RuntimeError("SSE event exceeds 4 MiB")
                     data.append(value)
         finally:
             connection.close()

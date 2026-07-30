@@ -2,7 +2,7 @@
   "asyncapi": "3.0.0",
   "info": {
     "title": "time-sync-cli readiness events",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "description": "Server-sent readiness snapshots and ready/lost transitions."
   },
   "defaultContentType": "application/json",
@@ -12,6 +12,13 @@
       "pathname": "/v1/events",
       "protocol": "http",
       "description": "Loopback HTTP SSE endpoint"
+    },
+    "unix": {
+      "host": "localhost",
+      "pathname": "/v1/events",
+      "protocol": "http",
+      "description": "HTTP over the packaged Unix socket",
+      "x-unix-socket": "/run/timesync/api.sock"
     }
   },
   "channels": {
@@ -45,7 +52,7 @@
       },
       "x-sse": {
         "eventField": "type",
-        "idFormat": "<boot_id>:<sequence>",
+        "idFormat": "<process_boot_id>:<sequence>",
         "reconnectHeader": "Last-Event-ID",
         "retryMilliseconds": 1000,
         "replayResetReasons": [
@@ -138,7 +145,7 @@
             "type": "string"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": true
       }
     }
   }

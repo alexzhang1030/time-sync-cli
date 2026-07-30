@@ -94,6 +94,43 @@ func TestServiceSerializesRunnerCalls(t *testing.T) {
 	}
 }
 
+func TestServiceWaitsForActiveRunnerAfterCancellation(t *testing.T) {
+	stateDirectory := privateTempDir(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	service := newTestService(t, stateDirectory, RunnerFunc(func(context.Context, Request) (Result, error) {
+		close(started)
+		<-release
+		return Result{}, nil
+	}))
+	ctx, cancel := context.WithCancel(context.Background())
+	service.Start(ctx)
+	job, _, err := service.Create(ctx, "shutdown-job-001", applyDryRunRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	cancel()
+
+	waited := make(chan struct{})
+	go func() {
+		service.Wait()
+		close(waited)
+	}()
+	select {
+	case <-waited:
+		t.Fatal("service wait returned while the runner was active")
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	close(release)
+	select {
+	case <-waited:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("service wait timed out for job %s", job.ID)
+	}
+}
+
 func TestServiceMarksInterruptedJobFailedOnRestart(t *testing.T) {
 	stateDirectory := privateTempDir(t)
 	first := newTestService(t, stateDirectory, RunnerFunc(func(context.Context, Request) (Result, error) {
@@ -111,6 +148,39 @@ func TestServiceMarksInterruptedJobFailedOnRestart(t *testing.T) {
 	recovered, exists := second.Get(job.ID)
 	if !exists || recovered.Status != JobFailed || recovered.CompletedAt == nil {
 		t.Fatalf("recovered job = %+v, exists=%v", recovered, exists)
+	}
+}
+
+func TestServiceRejectsCorruptPersistedJob(t *testing.T) {
+	stateDirectory := privateTempDir(t)
+	first := newTestService(t, stateDirectory, RunnerFunc(func(context.Context, Request) (Result, error) {
+		return Result{}, nil
+	}))
+	job, _, err := first.Create(context.Background(), "corrupt-job-001", applyDryRunRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(stateDirectory, storeFileName)
+	data, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state diskState
+	if err := json.Unmarshal(data, &state); err != nil {
+		t.Fatal(err)
+	}
+	record := state.Records[job.ID]
+	record.Job.Status = JobStatus("corrupt")
+	state.Records[job.ID] = record
+	data, err = json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(Options{StateDirectory: stateDirectory}); err == nil {
+		t.Fatal("corrupt persisted job accepted")
 	}
 }
 
@@ -152,6 +222,44 @@ func TestServiceWritesPrivateAuditTransitions(t *testing.T) {
 	}
 }
 
+func TestServiceRestoresPrunedJobWhenIDGenerationFails(t *testing.T) {
+	stateDirectory := privateTempDir(t)
+	nextID := "job-original-0001"
+	service, err := New(Options{
+		StateDirectory: stateDirectory,
+		QueueCapacity:  1,
+		MaxJobs:        1,
+		Runner: RunnerFunc(func(context.Context, Request) (Result, error) {
+			return Result{}, nil
+		}),
+		GenerateID: func() (string, error) {
+			return nextID, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	service.Start(ctx)
+	original, _, err := service.Create(ctx, "original-job-001", applyDryRunRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForJob(t, service, original.ID)
+
+	service.generateID = func() (string, error) {
+		return "", errors.New("ID source failed")
+	}
+	if _, _, err := service.Create(ctx, "replacement-job-001", applyDryRunRequest()); err == nil {
+		t.Fatal("ID generation failure returned success")
+	}
+	replayed, replay, err := service.Create(ctx, "original-job-001", applyDryRunRequest())
+	if err != nil || !replay || replayed.ID != original.ID {
+		t.Fatalf("original replay = %+v, replay=%v, err=%v", replayed, replay, err)
+	}
+}
+
 func TestServiceRejectsSharedStateDirectory(t *testing.T) {
 	path := t.TempDir()
 	if err := os.Chmod(path, 0o755); err != nil {
@@ -159,6 +267,34 @@ func TestServiceRejectsSharedStateDirectory(t *testing.T) {
 	}
 	if _, err := New(Options{StateDirectory: path}); err == nil {
 		t.Fatal("shared state directory accepted")
+	}
+}
+
+func TestServiceRejectsSharedStateFile(t *testing.T) {
+	path := privateTempDir(t)
+	state := diskState{
+		SchemaVersion: SchemaVersion,
+		Records:       map[string]storedRecord{},
+	}
+	data, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(path, storeFileName), data, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(Options{StateDirectory: path}); err == nil {
+		t.Fatal("shared state file accepted")
+	}
+}
+
+func TestRequireEffectiveOwner(t *testing.T) {
+	info, err := os.Stat(privateTempDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := requireEffectiveOwner(info, "test directory"); err != nil {
+		t.Fatal(err)
 	}
 }
 

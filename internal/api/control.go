@@ -63,10 +63,20 @@ func (s *Server) handleCreateControlJob(w http.ResponseWriter, r *http.Request) 
 	decoder.DisallowUnknownFields()
 	var request control.Request
 	if err := decoder.Decode(&request); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeAPIError(w, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "request body exceeds 16 KiB")
+			return
+		}
 		writeAPIError(w, http.StatusBadRequest, "INVALID_REQUEST", "request body must be one valid control job object")
 		return
 	}
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeAPIError(w, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "request body exceeds 16 KiB")
+			return
+		}
 		writeAPIError(w, http.StatusBadRequest, "INVALID_REQUEST", "request body must contain one JSON object")
 		return
 	}

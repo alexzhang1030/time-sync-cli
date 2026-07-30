@@ -102,6 +102,8 @@ func New(collect readiness.Collector, options Options) (*Server, error) {
 	if options.Control != nil && len(options.ControlToken) < 32 {
 		return nil, errors.New("control token must contain at least 32 bytes")
 	}
+	controlToken := options.ControlToken
+	options.ControlToken = nil
 	bootID, err := resolveBootID(options.BootID)
 	if err != nil {
 		return nil, err
@@ -124,7 +126,7 @@ func New(collect readiness.Collector, options Options) (*Server, error) {
 		control:     options.Control,
 	}
 	if options.Control != nil {
-		server.controlTokenHash = sha256.Sum256(options.ControlToken)
+		server.controlTokenHash = sha256.Sum256(controlToken)
 	}
 	return server, nil
 }
@@ -564,16 +566,25 @@ func resolveBootID(configured string) (string, error) {
 		}
 		return configured, nil
 	}
+	hostBootID := ""
 	if data, err := os.ReadFile("/proc/sys/kernel/random/boot_id"); err == nil {
 		if value := strings.TrimSpace(string(data)); validBootID(value) {
-			return value, nil
+			hostBootID = value
 		}
 	}
 	random := make([]byte, 16)
 	if _, err := rand.Read(random); err == nil {
-		return fmt.Sprintf("process-%x", random), nil
+		instanceID := fmt.Sprintf("%x", random)
+		if hostBootID != "" {
+			return hostBootID + "." + instanceID, nil
+		}
+		return "process-" + instanceID, nil
 	}
-	return fmt.Sprintf("process-%d", os.Getpid()), nil
+	instanceID := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
+	if hostBootID != "" {
+		return hostBootID + "." + instanceID, nil
+	}
+	return "process-" + instanceID, nil
 }
 
 func validBootID(value string) bool {

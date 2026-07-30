@@ -64,6 +64,31 @@ func TestWaitReadyCommandTimesOutWithLastHealth(t *testing.T) {
 	}
 }
 
+func TestWaitReadyCommandReturnsLastJSONOnTimeout(t *testing.T) {
+	command := newWaitReadyCmd(func() (*status.Report, error) {
+		report := readyStatusReport()
+		report.Healthy = false
+		report.Health.Overall = status.HealthDegraded
+		return report, nil
+	})
+	var output bytes.Buffer
+	command.SetOut(&output)
+	command.SetContext(context.Background())
+	command.SetArgs([]string{"--timeout=15ms", "--interval=1ms", "--stable-for=0", "--output=json"})
+
+	err := command.Execute()
+	if err == nil {
+		t.Fatal("timeout returned success")
+	}
+	var snapshot readiness.Snapshot
+	if decodeErr := json.Unmarshal(output.Bytes(), &snapshot); decodeErr != nil {
+		t.Fatalf("decode output: %v\n%s", decodeErr, output.String())
+	}
+	if snapshot.Ready || snapshot.Health != status.HealthDegraded {
+		t.Fatalf("snapshot = %+v", snapshot)
+	}
+}
+
 func TestWaitReadyCommandValidatesOutputBeforePolling(t *testing.T) {
 	called := false
 	command := newWaitReadyCmd(func() (*status.Report, error) {

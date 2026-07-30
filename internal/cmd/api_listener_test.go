@@ -49,6 +49,36 @@ func TestOpenUnixAPIListenerProtectsExistingFile(t *testing.T) {
 	}
 }
 
+func TestOpenUnixAPIListenerRejectsSharedDirectory(t *testing.T) {
+	directory := filepath.Join(shortSocketTempDir(t), "shared")
+	if err := os.Mkdir(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(directory, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(directory, "api.sock")
+	if _, _, err := openUnixAPIListener(context.Background(), path, "0600", ""); err == nil {
+		t.Fatal("shared Unix socket directory accepted")
+	}
+}
+
+func TestOpenUnixAPIListenerRejectsSymlinkDirectory(t *testing.T) {
+	root := shortSocketTempDir(t)
+	directory := filepath.Join(root, "runtime")
+	if err := os.Mkdir(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "runtime-link")
+	if err := os.Symlink(directory, link); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(link, "api.sock")
+	if _, _, err := openUnixAPIListener(context.Background(), path, "0600", ""); err == nil {
+		t.Fatal("symlink Unix socket directory accepted")
+	}
+}
+
 func TestParseUnixSocketMode(t *testing.T) {
 	for _, input := range []string{"0660", "660", "0o660"} {
 		mode, err := parseUnixSocketMode(input)

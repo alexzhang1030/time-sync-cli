@@ -19,6 +19,19 @@ func (SystemRunner) Run(ctx context.Context, request Request) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
+	if request.EffectiveDryRun() {
+		return runRequest(ctx, request)
+	}
+	var result Result
+	err := apply.WithMutationLock(func() error {
+		var runErr error
+		result, runErr = runRequest(ctx, request)
+		return runErr
+	})
+	return result, err
+}
+
+func runRequest(ctx context.Context, request Request) (Result, error) {
 	switch request.Operation {
 	case OperationApply:
 		return runApply(ctx, request)
@@ -63,7 +76,7 @@ func runApply(ctx context.Context, request Request) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
-	if err := apply.Apply(plan); err != nil {
+	if err := apply.DefaultApplier().Apply(plan); err != nil {
 		return result, err
 	}
 	validation, err := status.Collect()
@@ -86,7 +99,7 @@ func runRollback(ctx context.Context, request Request) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
-	if err := apply.Rollback(); err != nil {
+	if err := apply.DefaultApplier().Rollback(); err != nil {
 		return result, err
 	}
 	validation, err := status.Collect()

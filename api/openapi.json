@@ -83,7 +83,7 @@
             "name": "Last-Event-ID",
             "in": "header",
             "required": false,
-            "description": "Boot-scoped event cursor in <boot_id>:<sequence> form",
+            "description": "Server-instance-scoped event cursor in <boot_id>:<sequence> form",
             "schema": {
               "type": "string",
               "maxLength": 256
@@ -178,6 +178,13 @@
           },
           "200": {
             "description": "The idempotency key resolved to the original job",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -194,6 +201,15 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/RequestTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
           },
           "503": {
             "$ref": "#/components/responses/ServiceUnavailable"
@@ -263,6 +279,13 @@
       },
       "Unauthorized": {
         "description": "Bearer authentication failed",
+        "headers": {
+          "WWW-Authenticate": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -291,8 +314,38 @@
           }
         }
       },
+      "RequestTooLarge": {
+        "description": "The control request body exceeds 16 KiB",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/APIError"
+            }
+          }
+        }
+      },
+      "UnsupportedMediaType": {
+        "description": "Content-Type must be application/json",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/APIError"
+            }
+          }
+        }
+      },
+      "InternalServerError": {
+        "description": "The control job service failed to persist or audit the request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/APIError"
+            }
+          }
+        }
+      },
       "ServiceUnavailable": {
-        "description": "The requested observation is currently unavailable",
+        "description": "The API service or requested observation is currently unavailable",
         "content": {
           "application/json": {
             "schema": {
@@ -350,7 +403,7 @@
             "$ref": "#/components/schemas/HealthState"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": true
       },
       "StatusReport": {
         "type": "object",
@@ -521,8 +574,7 @@
       "ApplyParameters": {
         "type": "object",
         "required": [
-          "role",
-          "ptp"
+          "role"
         ],
         "properties": {
           "role": {
@@ -554,6 +606,71 @@
             "type": "boolean"
           }
         },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "role": {
+                  "const": "client"
+                }
+              },
+              "required": [
+                "role"
+              ]
+            },
+            "then": {
+              "required": [
+                "iface",
+                "source"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "role": {
+                  "const": "master"
+                }
+              },
+              "required": [
+                "role"
+              ]
+            },
+            "then": {
+              "required": [
+                "iface"
+              ]
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "source"
+              ]
+            },
+            "then": {
+              "properties": {
+                "role": {
+                  "const": "client"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "ntp_serve_cidr"
+              ]
+            },
+            "then": {
+              "properties": {
+                "role": {
+                  "const": "master"
+                }
+              }
+            }
+          }
+        ],
         "additionalProperties": false
       },
       "ControlJobRequest": {
@@ -620,9 +737,28 @@
                 "confirm"
               ]
             }
+          },
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "rollback"
+                }
+              },
+              "required": [
+                "operation"
+              ]
+            },
+            "then": {
+              "not": {
+                "required": [
+                  "apply"
+                ]
+              }
+            }
           }
         ],
-        "additionalProperties": false
+        "additionalProperties": true
       },
       "ControlJobResult": {
         "type": "object",
@@ -645,7 +781,7 @@
             "$ref": "#/components/schemas/StatusReport"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": true
       },
       "ControlJob": {
         "type": "object",
@@ -710,7 +846,7 @@
             "type": "string"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": true
       },
       "ControlJobEnvelope": {
         "type": "object",
@@ -726,7 +862,7 @@
             "type": "boolean"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": true
       },
       "APIError": {
         "type": "object",

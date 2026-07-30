@@ -9,7 +9,12 @@ import (
 
 // Rollback restores files from the last apply recorded in state.json.
 func Rollback() error {
-	return DefaultApplier().Rollback()
+	if os.Geteuid() != 0 {
+		return fmt.Errorf("rollback requires root; re-run with sudo")
+	}
+	return WithMutationLock(func() error {
+		return DefaultApplier().Rollback()
+	})
 }
 
 // Rollback restores backed-up files and removes paths created by the last apply.

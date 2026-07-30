@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 )
 
@@ -87,8 +88,11 @@ func ensurePrivateDirectory(path string) error {
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return errors.New("control state path must be a directory")
 	}
-	if info.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("control state directory %s must use owner-only permissions", path)
+	if err := requireEffectiveOwner(info, "control state directory"); err != nil {
+		return err
+	}
+	if info.Mode().Perm() != 0o700 {
+		return fmt.Errorf("control state directory %s must use mode 0700", path)
 	}
 	return nil
 }
@@ -101,18 +105,34 @@ func (s *fileStore) load() (map[string]storedRecord, error) {
 	if err != nil {
 		return nil, fmt.Errorf("inspect control job store: %w", err)
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
-		return nil, errors.New("control job store must be a private regular file")
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		return nil, errors.New("control job store must be a regular file with mode 0600")
+	}
+	if err := requireEffectiveOwner(info, "control job store"); err != nil {
+		return nil, err
+	}
+	if info.Size() > maxStoreBytes {
+		return nil, errors.New("control job store exceeds 8 MiB")
 	}
 	file, err := os.Open(s.statePath)
 	if err != nil {
 		return nil, fmt.Errorf("open control job store: %w", err)
 	}
 	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("inspect opened control job store: %w", err)
+	}
+	if !os.SameFile(info, opened) {
+		return nil, errors.New("control job store changed while opening")
+	}
 	decoder := json.NewDecoder(io.LimitReader(file, maxStoreBytes+1))
 	var state diskState
 	if err := decoder.Decode(&state); err != nil {
 		return nil, fmt.Errorf("decode control job store: %w", err)
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return nil, errors.New("control job store must contain one JSON object")
 	}
 	if state.SchemaVersion != SchemaVersion {
 		return nil, fmt.Errorf("unsupported control job store schema %q", state.SchemaVersion)
@@ -159,8 +179,11 @@ func (s *fileStore) save(records map[string]storedRecord) error {
 func (s *fileStore) ensureAuditFile() error {
 	info, err := os.Lstat(s.auditPath)
 	if err == nil {
-		if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
-			return errors.New("control audit log must be a private regular file")
+		if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+			return errors.New("control audit log must be a regular file with mode 0600")
+		}
+		if err := requireEffectiveOwner(info, "control audit log"); err != nil {
+			return err
 		}
 		return nil
 	}
@@ -186,12 +209,24 @@ func (s *fileStore) appendAudit(entry auditEntry) error {
 	if err != nil {
 		return fmt.Errorf("inspect control audit log: %w", err)
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
-		return errors.New("control audit log must be a private regular file")
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		return errors.New("control audit log must be a regular file with mode 0600")
+	}
+	if err := requireEffectiveOwner(info, "control audit log"); err != nil {
+		return err
 	}
 	file, err := os.OpenFile(s.auditPath, os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("open control audit log: %w", err)
+	}
+	opened, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return fmt.Errorf("inspect opened control audit log: %w", err)
+	}
+	if !os.SameFile(info, opened) {
+		_ = file.Close()
+		return errors.New("control audit log changed while opening")
 	}
 	writer := bufio.NewWriter(file)
 	if err := json.NewEncoder(writer).Encode(entry); err != nil {
@@ -208,6 +243,17 @@ func (s *fileStore) appendAudit(entry auditEntry) error {
 	}
 	if err := file.Close(); err != nil {
 		return fmt.Errorf("close control audit entry: %w", err)
+	}
+	return nil
+}
+
+func requireEffectiveOwner(info os.FileInfo, description string) error {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("inspect %s ownership", description)
+	}
+	if int(stat.Uid) != os.Geteuid() {
+		return fmt.Errorf("%s owner must match the control process user", description)
 	}
 	return nil
 }

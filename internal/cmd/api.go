@@ -89,6 +89,10 @@ func runAPI(ctx context.Context, cmd *cobra.Command, collect readiness.Collector
 	}))
 	var controller timesyncapi.ControlService
 	var controlToken []byte
+	stopControl := func() {}
+	defer func() {
+		stopControl()
+	}()
 	if options.enableControl {
 		var err error
 		controlToken, err = control.LoadToken(options.controlToken)
@@ -104,7 +108,12 @@ func runAPI(ctx context.Context, cmd *cobra.Command, collect readiness.Collector
 		if err != nil {
 			return fmt.Errorf("configure control job service: %w", err)
 		}
-		controlService.Start(ctx)
+		controlContext, cancelControl := context.WithCancel(context.WithoutCancel(ctx))
+		controlService.Start(controlContext)
+		stopControl = func() {
+			cancelControl()
+			controlService.Wait()
+		}
 		controller = controlService
 	}
 	apiServer, err := timesyncapi.New(collect, timesyncapi.Options{
@@ -136,6 +145,7 @@ func runAPI(ctx context.Context, cmd *cobra.Command, collect readiness.Collector
 	apiServer.Start(serverCtx)
 	httpServer := &http.Server{
 		Handler:           apiServer.Handler(),
+		ReadTimeout:       10 * time.Second,
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    16 << 10,

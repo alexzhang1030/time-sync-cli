@@ -97,6 +97,20 @@ func TestNewValidatesBaseURL(t *testing.T) {
 	}
 }
 
+func TestDefaultClientDoesNotFollowRedirects(t *testing.T) {
+	client, err := New("http://localhost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequest(http.MethodGet, "http://localhost/redirected", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.httpClient.CheckRedirect(request, nil); !errors.Is(err, http.ErrUseLastResponse) {
+		t.Fatalf("redirect policy error = %v", err)
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
