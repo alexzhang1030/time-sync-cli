@@ -155,8 +155,8 @@ func TestPlanMaster_PTP(t *testing.T) {
 				"unicast_listen",
 				"summary_interval      0",
 				"logAnnounceInterval   0",
-				"logSyncInterval       -3",
-				"logMinDelayReqInterval -3",
+				"logSyncInterval       0",
+				"logMinDelayReqInterval 0",
 				"tx_timestamp_timeout  100",
 				"utc_offset            37",
 				"clockAccuracy         0xFE",
@@ -327,6 +327,18 @@ func TestPlanClient_PTP(t *testing.T) {
 			}
 			if !strings.Contains(c.Content, "clientOnly            1") {
 				t.Error("expected clientOnly in PTP client config")
+			}
+			if !strings.Contains(c.Content, "tx_timestamp_timeout  100") {
+				t.Error("expected TX timestamp timeout of 100ms")
+			}
+			if !strings.Contains(c.Content, "logSyncInterval       0") {
+				t.Error("expected 1 Hz Sync interval")
+			}
+			if !strings.Contains(c.Content, "logMinDelayReqInterval 0") {
+				t.Error("expected 1 Hz Delay_Req interval")
+			}
+			if strings.Contains(c.Content, "logSyncInterval       -3") {
+				t.Error("PTP client config should not use 8 Hz Sync")
 			}
 			if strings.Contains(c.Content, "\naddress") {
 				t.Error("unexpected legacy address line in unicast master table")

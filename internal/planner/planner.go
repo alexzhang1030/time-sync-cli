@@ -322,10 +322,10 @@ func renderPTP4LClient(iface, source string) string {
 [global]
 summary_interval      0
 time_stamping         hardware
-tx_timestamp_timeout  10
+tx_timestamp_timeout  100
 logAnnounceInterval   0
-logSyncInterval       -3
-logMinDelayReqInterval -3
+logSyncInterval       0
+logMinDelayReqInterval 0
 first_step_threshold  1.0
 step_threshold        1.0
 clientOnly            1
@@ -345,10 +345,10 @@ unicast_master_table  1
 [global]
 summary_interval      0
 time_stamping         hardware
-tx_timestamp_timeout  10
+tx_timestamp_timeout  100
 logAnnounceInterval   0
-logSyncInterval       -3
-logMinDelayReqInterval -3
+logSyncInterval       0
+logMinDelayReqInterval 0
 first_step_threshold  1.0
 step_threshold        1.0
 clientOnly            1
@@ -376,8 +376,8 @@ network_transport     UDPv4
 delay_mechanism       E2E
 unicast_listen        1
 logAnnounceInterval   0
-logSyncInterval       -3
-logMinDelayReqInterval -3
+logSyncInterval       0
+logMinDelayReqInterval 0
 
 [%s]
 network_transport     UDPv4

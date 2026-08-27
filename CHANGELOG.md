@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+## [1.4.1] - 2026-08-27
+
+### Changed
+
+- PTP client and master templates use 1 Hz Sync/Delay_Req (`logSyncInterval 0`,
+  `logMinDelayReqInterval 0`) instead of 8 Hz.
+- PTP client `tx_timestamp_timeout` matches master at 100 ms so delayed igb/igc
+  TX timestamps do not flap the port into FAULTY.
+
 ## [1.4.0] - 2026-07-30
 
 ### Added
